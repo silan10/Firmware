@@ -12,38 +12,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 1. Force Java 21 (Fixes Ghidra crash on Java 25)
       - name: Set up JDK 21
         uses: actions/setup-java@v3
         with:
           java-version: '21'
           distribution: 'temurin'
 
-      # --- CACHING START ---
+      # 2. Try to restore Ghidra from cache
       - name: Cache Ghidra
         id: cache-ghidra
         uses: actions/cache@v4
         with:
           path: ghidra_11.0.3_PUBLIC
-          # The key is the unique ID for the cache. If the Ghidra version changes, update this key.
-          key: ${{ runner.os }}-ghidra-11.0.3
-      # --- CACHING END ---
+          key: ${{ runner.os }}-ghidra-v1
+
+      # 3. Only download if the cache was NOT found
+      - name: Download Ghidra
+        if: steps.cache-ghidra.outputs.cache-hit != 'true'
+        run: |
+          echo "Cache not found! Downloading Ghidra..."
+          wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
+          unzip ghidra_11.0.3_PUBLIC_20240410.zip
+          
+      - name: Confirm Ghidra is ready
+        run: |
+          echo "Ghidra folder contents:"
+          ls -la ghidra_11.0.3_PUBLIC/ | head -n 5
 
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y binwalk wget unzip
 
-      # --- ONLY DOWNLOAD IF NOT CACHED ---
-      - name: Download Ghidra
-        if: steps.cache-ghidra.outputs.cache-hit != 'true'
-        run: |
-          wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
-          unzip ghidra_11.0.3_PUBLIC_20240410.zip
-
       - name: Extract Firmware with Binwalk
         run: |
           binwalk -eM firmware.bin
 
+      # 4. Dynamically find the extracted file (Fixes the InvalidInputException)
       - name: Locate Target Binary
         id: find_target
         run: |
@@ -55,15 +61,12 @@ jobs:
           fi
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
+      # 5. Run Ghidra on the found file
       - name: Run Ghidra Headless
         run: |
-          GHIDRA_DIR=$(find . -maxdepth 1 -type d -name "ghidra_*_PUBLIC" | head -n 1)
           mkdir ghidra_project
-          
           echo "Running Ghidra on: $TARGET_PATH"
-          
-          # Run Ghidra in the background with a timeout to prevent infinite hanging
-          $GHIDRA_DIR/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -overwrite
+          ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -overwrite
 
       - name: Upload Ghidra Project as Artifact
         uses: actions/upload-artifact@v4
