@@ -1,0 +1,25 @@
+name: Firmware Analysis
+on: [push]
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binwalk default-jdk
+          # Download Ghidra
+          wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0_build/ghidra_11.0_PUBLIC_20231222.zip
+          unzip ghidra_11.0_PUBLIC_20231222.zip
+      - name: Extract Firmware
+        run: binwalk -eM firmware.bin
+      - name: Run Ghidra Headless
+        run: |
+          # Run Ghidra headless script to decompile and save to output.txt
+          ./ghidra_11.0_PUBLIC/support/analyzeHeadless /tmp/project MyProject -import extracted_file.bin -postScript DecompileScript.java
+      - name: Upload Output
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghidra-output
+          path: output.txt
