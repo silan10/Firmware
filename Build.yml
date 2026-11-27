@@ -1,25 +1,58 @@
 name: Firmware Analysis
-on: [push]
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch: # Allows you to run it manually
+
 jobs:
   analyze:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Tools
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y binwalk default-jdk
-          # Download Ghidra
-          wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0_build/ghidra_11.0_PUBLIC_20231222.zip
-          unzip ghidra_11.0_PUBLIC_20231222.zip
-      - name: Extract Firmware
-        run: binwalk -eM firmware.bin
+          sudo apt-get install -y binwalk default-jdk wget unzip
+          
+      - name: Download Ghidra
+        run: |
+          wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
+          unzip ghidra_11.0.3_PUBLIC_20240410.zip
+          
+      - name: Extract Firmware with Binwalk
+        run: |
+          # Assuming firmware.bin is in the root of your repo
+          binwalk -eM firmware.bin
+          
+      - name: List extracted files (to verify)
+        run: |
+          find _firmware.bin.extracted/ -type f | head -n 20
+          
       - name: Run Ghidra Headless
         run: |
-          # Run Ghidra headless script to decompile and save to output.txt
-          ./ghidra_11.0_PUBLIC/support/analyzeHeadless /tmp/project MyProject -import extracted_file.bin -postScript DecompileScript.java
-      - name: Upload Output
+          # Find the Ghidra folder (it usually extracts to a folder like ghidra_11.0.3_PUBLIC)
+          GHIDRA_DIR=$(find . -maxdepth 1 -type d -name "ghidra_*_PUBLIC" | head -n 1)
+          
+          # Create a project directory
+          mkdir ghidra_project
+          
+          # Example: Analyze a specific binary inside the extracted folder
+          # REPLACE 'squashfs-root/bin/busybox' with your actual target binary
+          TARGET_BIN=$(find _firmware.bin.extracted/ -type f -name "busybox" | head -n 1)
+          
+          if [ -z "$TARGET_BIN" ]; then
+            echo "Target binary not found!"
+            exit 1
+          fi
+          
+          # Run Headless Analyzer (It will run and save the project)
+          $GHIDRA_DIR/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_BIN" -overwrite
+
+      - name: Upload Ghidra Project as Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ghidra-output
-          path: output.txt
+          name: ghidra-project
+          path: ghidra_project/
