@@ -34,42 +34,42 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          # Added p7zip-full so we can extract .7z files
           sudo apt-get install -y binwalk wget unzip p7zip-full
 
       - name: Extract Firmware with Binwalk
         run: |
           binwalk -eM firmware.bin
 
-      # NEW STEP: Extract any .7z or .zip files Binwalk found
       - name: Extract Inner Archives
         run: |
           find _firmware.bin.extracted/ -name "*.7z" -exec 7z x {} -o_firmware.bin.extracted/ \;
           find _firmware.bin.extracted/ -name "*.zip" -exec unzip -o {} -d _firmware.bin.extracted/ \;
 
-      # UPDATED STEP: Find the largest file, but IGNORE archives and folders
       - name: Locate Target Binary
         id: find_target
         run: |
           TARGET_BIN=$(find _firmware.bin.extracted/ -type f ! -name "*.7z" ! -name "*.zip" ! -name "*.lzma" ! -name "*.bin" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
-          
-          # If it didn't find anything with those exclusions, just grab the largest file
           if [ -z "$TARGET_BIN" ]; then
              TARGET_BIN=$(find _firmware.bin.extracted/ -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           fi
-
           echo "Found target file: $TARGET_BIN"
-          if [ -z "$TARGET_BIN" ]; then
-            echo "No files extracted by Binwalk. Exiting."
-            exit 1
-          fi
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      - name: Run Ghidra Headless
+      - name: Run Ghidra Headless (Force ARM/MIPS)
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
-          ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -overwrite
+          
+          echo "Attempting ARM Little Endian Analysis..."
+          ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor ARM:LE:32:v7 -overwrite
+          
+          # Check if ARM failed
+          if [ $? -ne 0 ]; then
+            echo "ARM failed. Attempting MIPS Little Endian Analysis..."
+            rm -rf ghidra_project
+            mkdir ghidra_project
+            ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor MIPS:LE:32:default -overwrite
+          fi
 
       - name: Upload Ghidra Project as Artifact
         uses: actions/upload-artifact@v4
