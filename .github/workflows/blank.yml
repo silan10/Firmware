@@ -1,4 +1,4 @@
-name: Extract ZTE Inner RootFS
+name: ZTE Ultimate RootFS Extraction
 
 on:
   push:
@@ -18,34 +18,32 @@ jobs:
           sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio binwalk
           pip install unblob
 
-      - name: Extract outer Firmware
+      # 1. Deep scan the ORIGINAL firmware.bin
+      - name: Aggressive Scan of Original Firmware
         run: |
+          echo "Running Binwalk on the original file with root permissions..."
+          # -B forces a signature scan, --run-as=root allows extracting everything
+          binwalk -B -eM --run-as=root firmware.bin || true
+          
+          echo "Running Unblob on the original file..."
           unblob firmware.bin || true
 
-      # 1. Find the 10MB Kernel file
-      - name: Locate Target Binary
-        id: find_target
+      # 2. Extract the uncompressed kernel we found earlier
+      - name: Scan the Uncompressed Kernel
         run: |
-          TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
-          echo "Found target file: $TARGET_BIN"
-          echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
+          # Look for the lzma.uncompressed file from previous runs
+          UNCOMPRESSED=$(find . -name "lzma.uncompressed" | head -n 1)
+          
+          if [ -n "$UNCOMPRESSED" ]; then
+            echo "Found uncompressed kernel: $UNCOMPRESSED"
+            echo "Scanning it for CPIO/Initramfs..."
+            binwalk -eM --run-as=root "$UNCOMPRESSED" || true
+            unblob "$UNCOMPRESSED" || true
+          fi
 
-      # 2. Deep extract the Kernel to find the Initramfs (RootFS)
-      - name: Extract Inner RootFS
+      # 3. Unpack EVERY CPIO and SquashFS archive we found
+      - name: Unpack All Archives
         run: |
-          echo "Extracting inner file system from kernel..."
-          
-          # Create a folder for the inner extraction
-          mkdir -p inner_rootfs
-          cd inner_rootfs
-          
-          # Run binwalk to carve out the initramfs (it usually finds LZMA/gzip)
-          binwalk -eM --run-as=root "../$TARGET_PATH" || true
-          
-          # Run unblob as a backup (Unblob is very good at CPIO extraction)
-          unblob "../$TARGET_PATH" || true
-          
-          # Unpack any CPIO archives that were found
           echo "Unpacking CPIO archives..."
           for f in $(find . -name "*.cpio"); do
             echo "Extracting $f"
@@ -54,13 +52,20 @@ jobs:
             cpio -idmv < "../$f" || true
             cd ..
           done
-          
-          echo "Inner extraction complete. Listing files:"
-          find . -type f | head -n 50
 
-      # 3. Upload the actual filesystem (/etc, /www, /bin)
-      - name: Upload Extracted Inner RootFS
+          echo "Unpacking SquashFS filesystems..."
+          for f in $(find . -name "*.squashfs"); do
+            echo "Extracting $f"
+            unsquashfs -d "squashfs_$(basename $f)" "$f" || true
+          done
+
+      # 4. Upload literally everything we extracted
+      - name: Upload ALL Extracted Data
         uses: actions/upload-artifact@v4
         with:
-          name: inner-rootfs-files
-          path: inner_rootfs/
+          name: zte-rootfs-extraction
+          path: |
+            _firmware.bin.extracted/
+            firmware.bin_extract/
+            extracted_*/
+            squashfs_*/
