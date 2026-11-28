@@ -39,12 +39,12 @@ jobs:
 
       - name: Extract Firmware with Unblob
         run: |
-          unblob firmware.bin
+          unblob sr75.bin
 
       - name: Locate Target Binary
         id: find_target
         run: |
-          TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+          TARGET_BIN=$(find ./sr75.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
