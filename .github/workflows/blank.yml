@@ -48,9 +48,11 @@ jobs:
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
+      # FIX 1: Create the script inside a 'ghidra_scripts' folder
       - name: Create Decompile Script
         run: |
-          cat << 'EOF' > DecompileAll.java
+          mkdir -p ghidra_scripts
+          cat << 'EOF' > ghidra_scripts/DecompileAll.java
           import ghidra.app.script.GhidraScript;
           import ghidra.app.decompiler.*;
           import ghidra.program.model.listing.*;
@@ -60,6 +62,7 @@ jobs:
               public void run() throws Exception {
                   DecompInterface decomp = new DecompInterface();
                   decomp.openProgram(currentProgram);
+                  // FIX 2: Use the absolute path so the file isn't lost
                   FileWriter writer = new FileWriter("/home/runner/work/Firmware/Firmware/decompiled_code.txt");
                   writer.write("Analyzing file: " + currentProgram.getName() + "\n\n");
                   
@@ -76,13 +79,13 @@ jobs:
           }
           EOF
 
+      # FIX 3: Point scriptPath to the new folder
       - name: Run Ghidra and Decompile
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
           
-          # The fix: added -scriptPath .
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor ARM:LE:32:v7 -scriptPath . -postScript DecompileAll.java -overwrite
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor ARM:LE:32:v7 -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
 
       - name: Upload Decompiled Code
         uses: actions/upload-artifact@v4
