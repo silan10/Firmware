@@ -1,4 +1,4 @@
-name: ZTE Firmware Analysis (MIPS + RootFS)
+name: ZTE Firmware Analysis (Fixed)
 
 on:
   push:
@@ -31,10 +31,11 @@ jobs:
           wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
           unzip ghidra_12.2_PUBLIC_20261016.zip
 
+      # Added binwalk and cpio back
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio
+          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio binwalk
           pip install unblob
 
       - name: Extract outer Firmware with Unblob
@@ -48,21 +49,29 @@ jobs:
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      # --- NEW STEP: Extract the RootFS hiding inside the Kernel ---
-      - name: Extract Inner RootFS (Initramfs)
+      # --- FIXED: Unpack the Kernel and RootFS properly ---
+      - name: Extract Inner Kernel and RootFS
         run: |
-          mkdir -p rootfs_extract
-          cd rootfs_extract
+          mkdir -p kernel_extract
           
-          # Try to extract cpio/squashfs hidden inside the 10MB kernel
-          binwalk -eM "../$TARGET_PATH" || true
-          unblob "../$TARGET_PATH" || true
+          # Use binwalk to unpack the compressed kernel
+          binwalk -eM --run-as=root "$TARGET_PATH" -C kernel_extract || true
           
-          # Try to unpack any CPIO archives found
-          find . -name "*.cpio" -exec cpio -idmv < {} \; || true
+          # Loop through any extracted CPIO archives to get the filesystem
+          cd kernel_extract
+          for f in $(find . -name "*.cpio"); do
+            echo "Extracting $f"
+            cpio -idmv < "$f" || true
+          done
+          cd ..
           
-          echo "Extracted RootFS files:"
-          find . -type f | head -n 20
+          echo "Inner extraction complete. Listing files:"
+          find kernel_extract -type f | head -n 20
+
+      # --- FIXED: Extract strings for the AI ---
+      - name: Extract Strings for AI
+        run: |
+          find kernel_extract -type f -exec strings -n 5 {} + > kernel_strings.txt || true
 
       - name: Create Decompile Script
         run: |
@@ -93,14 +102,19 @@ jobs:
           }
           EOF
 
-      # --- FIXED GHIDRA STEP: Added Base Address 0x80000000 ---
-      - name: Run Ghidra and Decompile
+      # Run Ghidra on the newly decompressed kernel file (if found)
+      - name: Run Ghidra on Uncompressed Kernel
         run: |
           mkdir ghidra_project
-          echo "Running Ghidra on: $TARGET_PATH"
           
-          # Added -loader-baseAddr 0x80000000 to fix the 0 functions bug
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor MIPS:LE:32:default -loader-baseAddr 0x80000000 -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
+          # Look for the uncompressed kernel inside the extraction folder
+          UNCOMPRESSED_KERNEL=$(find kernel_extract -type f -size +2M | head -n 1)
+          if [ -z "$UNCOMPRESSED_KERNEL" ]; then
+             UNCOMPRESSED_KERNEL="$TARGET_PATH"
+          fi
+          
+          echo "Running Ghidra on: $UNCOMPRESSED_KERNEL"
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$UNCOMPRESSED_KERNEL" -processor MIPS:LE:32:default -loader-baseAddr 0x80000000 -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
 
       - name: Upload Decompiled Code
         uses: actions/upload-artifact@v4
@@ -108,9 +122,11 @@ jobs:
           name: decompiled-code-txt
           path: decompiled_code.txt
 
-      # Upload the extracted RootFS so you can give it to AnythingLLM
-      - name: Upload Extracted RootFS
+      # Upload the extracted files and strings so you have something for AnythingLLM
+      - name: Upload RootFS and Strings
         uses: actions/upload-artifact@v4
         with:
-          name: extracted-rootfs
-          path: rootfs_extract/
+          name: extracted-files-and-strings
+          path: |
+            kernel_extract/
+            kernel_strings.txt
