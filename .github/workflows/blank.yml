@@ -1,4 +1,4 @@
-name: ZTE Firmware Analysis (MIPS)
+name: ZTE Firmware Analysis (MIPS + RootFS)
 
 on:
   push:
@@ -12,14 +12,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 1. Setup Java 25 (Required for Ghidra 12.2)
       - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
           java-version: '25'
           distribution: 'temurin'
 
-      # 2. Cache Ghidra 12.2
       - name: Cache Ghidra 12.2
         id: cache-ghidra
         uses: actions/cache@v4
@@ -33,29 +31,39 @@ jobs:
           wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
           unzip ghidra_12.2_PUBLIC_20261016.zip
 
-      # 3. Install extraction tools
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs
+          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio
           pip install unblob
 
-      # 4. Extract the firmware
-      - name: Extract Firmware with Unblob
+      - name: Extract outer Firmware with Unblob
         run: |
-          # Change 'firmware.bin' if your file has a different name
           unblob firmware.bin || true
 
-      # 5. Find the largest file (This is the MIPS Linux Kernel)
       - name: Locate Target Binary
         id: find_target
         run: |
-          # Find the largest extracted file
           TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      # 6. Create the decompiler script
+      # --- NEW STEP: Extract the RootFS hiding inside the Kernel ---
+      - name: Extract Inner RootFS (Initramfs)
+        run: |
+          mkdir -p rootfs_extract
+          cd rootfs_extract
+          
+          # Try to extract cpio/squashfs hidden inside the 10MB kernel
+          binwalk -eM "../$TARGET_PATH" || true
+          unblob "../$TARGET_PATH" || true
+          
+          # Try to unpack any CPIO archives found
+          find . -name "*.cpio" -exec cpio -idmv < {} \; || true
+          
+          echo "Extracted RootFS files:"
+          find . -type f | head -n 20
+
       - name: Create Decompile Script
         run: |
           mkdir -p ghidra_scripts
@@ -85,18 +93,24 @@ jobs:
           }
           EOF
 
-      # 7. Run Ghidra (FORCED MIPS LITTLE ENDIAN)
+      # --- FIXED GHIDRA STEP: Added Base Address 0x80000000 ---
       - name: Run Ghidra and Decompile
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
           
-          # We tell Ghidra exactly what architecture to use here:
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor MIPS:LE:32:default -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
+          # Added -loader-baseAddr 0x80000000 to fix the 0 functions bug
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor MIPS:LE:32:default -loader-baseAddr 0x80000000 -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
 
-      # 8. Upload the C code for the AI
       - name: Upload Decompiled Code
         uses: actions/upload-artifact@v4
         with:
           name: decompiled-code-txt
           path: decompiled_code.txt
+
+      # Upload the extracted RootFS so you can give it to AnythingLLM
+      - name: Upload Extracted RootFS
+        uses: actions/upload-artifact@v4
+        with:
+          name: extracted-rootfs
+          path: rootfs_extract/
