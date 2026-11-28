@@ -31,23 +31,36 @@ jobs:
           wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
           unzip ghidra_12.2_PUBLIC_20261016.zip
 
-      # ADDED squashfs-tools and genromfs here
       - name: Install dependencies (Unblob)
         run: |
           sudo apt-get update
           sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs
           pip install unblob
 
-      # Added || true so the action doesn't stop if one extractor fails
       - name: Extract Firmware with Unblob
         run: |
           unblob sr75.bin || true
 
+      # --- THIS IS THE FIX: STRICT ELF FINDER ---
       - name: Locate Target Binary
         id: find_target
         run: |
-          # Look inside the sr75 extraction folder
-          TARGET_BIN=$(find ./sr75.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+          echo "Searching for ELF executables..."
+          
+          # This loop checks every file. If 'file' says it's an ELF, we found our target!
+          TARGET_BIN=""
+          while IFS= read -r f; do
+            if file "$f" | grep -q "ELF"; then
+              TARGET_BIN="$f"
+              break
+            fi
+          done < <(find ./sr75.bin_extract -type f)
+          
+          if [ -z "$TARGET_BIN" ]; then
+            echo "Could not find any ELF files. Falling back to largest file..."
+            TARGET_BIN=$(find ./sr75.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+          fi
+          
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
@@ -84,7 +97,6 @@ jobs:
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
-          # We removed the -processor flag here so Ghidra can auto-detect the architecture of the ELF file
           ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
 
       - name: Upload Decompiled Code
