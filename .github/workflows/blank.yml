@@ -31,45 +31,44 @@ jobs:
           wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
           unzip ghidra_11.0.3_PUBLIC_20240410.zip
 
-      - name: Install dependencies
+      - name: Install dependencies (Unblob)
         run: |
           sudo apt-get update
-          sudo apt-get install -y binwalk wget unzip p7zip-full
+          # Install Python and Unblob dependencies
+          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full
+          pip install unblob
 
-      - name: Extract Firmware with Binwalk
+      # --- EXTRACT USING UNBLOB INSTEAD OF BINWALK ---
+      - name: Extract Firmware with Unblob
         run: |
-          binwalk -eM firmware.bin
+          unblob firmware.bin
 
-      - name: Extract Inner Archives
-        run: |
-          find _firmware.bin.extracted/ -name "*.7z" -exec 7z x {} -o_firmware.bin.extracted/ \;
-          find _firmware.bin.extracted/ -name "*.zip" -exec unzip -o {} -d _firmware.bin.extracted/ \;
-
+      # --- FIND AN ACTUAL EXECUTABLE (ELF) ---
       - name: Locate Target Binary
         id: find_target
         run: |
-          TARGET_BIN=$(find _firmware.bin.extracted/ -type f ! -name "*.7z" ! -name "*.zip" ! -name "*.lzma" ! -name "*.bin" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+          # Unblob extracts to a folder ending in _extract
+          # We want to find the largest ELF file (executable) in the extracted file system
+          TARGET_BIN=$(find . -type d -name "*_extract" -exec find {} -type f -exec file {} \; \; | grep "ELF 32-bit" | head -n 1 | cut -d: -f1)
+          
+          # If no ELF found, just grab the largest file
           if [ -z "$TARGET_BIN" ]; then
-             TARGET_BIN=$(find _firmware.bin.extracted/ -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+             TARGET_BIN=$(find . -type f ! -name "*.zip" ! -name "*.bin" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           fi
+          
           echo "Found target file: $TARGET_BIN"
+          if [ -z "$TARGET_BIN" ]; then
+            echo "No files extracted. Exiting."
+            exit 1
+          fi
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      - name: Run Ghidra Headless (Force ARM/MIPS)
+      - name: Run Ghidra Headless
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
-          
-          echo "Attempting ARM Little Endian Analysis..."
-          ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor ARM:LE:32:v7 -overwrite
-          
-          # Check if ARM failed
-          if [ $? -ne 0 ]; then
-            echo "ARM failed. Attempting MIPS Little Endian Analysis..."
-            rm -rf ghidra_project
-            mkdir ghidra_project
-            ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor MIPS:LE:32:default -overwrite
-          fi
+          # Ghidra should auto-detect the architecture for ELF files, so we remove the -processor flag
+          ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -overwrite
 
       - name: Upload Ghidra Project as Artifact
         uses: actions/upload-artifact@v4
