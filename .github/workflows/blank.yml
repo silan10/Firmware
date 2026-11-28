@@ -1,4 +1,4 @@
-name: ZTE String Extraction for AI
+name: Extract ZTE RootFS
 
 on:
   push:
@@ -18,33 +18,31 @@ jobs:
           sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio binwalk
           pip install unblob
 
-      - name: Extract Firmware with Unblob
+      # 1. Carve out the end of the file (Skip the 10MB kernel)
+      - name: Carve RootFS Region
         run: |
-          unblob firmware.bin || true
+          echo "Skipping the first 14MB to find the hidden file system..."
+          # dd skips the first 14MB (14000000 bytes) and saves the rest
+          dd if=firmware.bin of=rootfs_region.bin bs=1M skip=14 || true
 
-      - name: Extract Strings from EVERYTHING
+      # 2. Try to extract the carved region
+      - name: Extract RootFS with Binwalk and Unblob
         run: |
-          echo "Extracting strings from original firmware..."
-          strings -n 6 firmware.bin > strings_original_firmware.txt
+          echo "Extracting carved region with Unblob..."
+          unblob rootfs_region.bin || true
           
-          echo "Extracting strings from the 10MB Kernel..."
-          find ./firmware.bin_extract -type f -exec strings -n 6 {} + > strings_extracted_kernel.txt
+          echo "Extracting carved region with Binwalk..."
+          binwalk -eM rootfs_region.bin || true
           
-          echo "Hunting for ZTE Keys..."
-          grep -i -E "aes|key|pass|zte|cspd|decrypt|admin|H188|F288" strings_original_firmware.txt strings_extracted_kernel.txt > strings_ZTE_hits.txt || true
+          echo "Attempting to unpack any CPIO archives..."
+          find . -name "*.cpio" -exec sh -c 'mkdir -p cpio_extract && cd cpio_extract && cpio -idmv < "../$1"' _ {} \; || true
 
-      - name: Upload Strings for AI
-        uses: actions/upload-artifact@v4
-        with:
-          name: firmware-strings-for-ai
-          path: |
-            strings_original_firmware.txt
-            strings_extracted_kernel.txt
-            strings_ZTE_hits.txt
-
-      # Also upload whatever unblob managed to extract, just in case
+      # 3. Upload the extracted files so you can download them
       - name: Upload Extracted Files
         uses: actions/upload-artifact@v4
         with:
-          name: extracted-files
-          path: firmware.bin_extract/
+          name: extracted-rootfs-and-web
+          path: |
+            rootfs_region.bin_extract/
+            cpio_extract/
+            _rootfs_region.bin.extracted/
