@@ -1,4 +1,4 @@
-name: ZTE Firmware Analysis & Key Hunt
+name: ZTE Firmware Analysis (MIPS)
 
 on:
   push:
@@ -12,13 +12,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 1. Setup Java & Ghidra (Cached)
+      # 1. Setup Java 25 (Required for Ghidra 12.2)
       - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
           java-version: '25'
           distribution: 'temurin'
 
+      # 2. Cache Ghidra 12.2
       - name: Cache Ghidra 12.2
         id: cache-ghidra
         uses: actions/cache@v4
@@ -32,49 +33,29 @@ jobs:
           wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
           unzip ghidra_12.2_PUBLIC_20261016.zip
 
-      # 2. Install Tools
+      # 3. Install extraction tools
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs
           pip install unblob
 
-      # 3. Extract Firmware
+      # 4. Extract the firmware
       - name: Extract Firmware with Unblob
         run: |
-          # Change 'firmware.bin' to your actual file name if needed
+          # Change 'firmware.bin' if your file has a different name
           unblob firmware.bin || true
 
-      # 4. HUNT FOR ZTE ENCRYPTION KEYS
-      - name: Hunt for Keys and Strings
-        run: |
-          echo "Extracting strings from all extracted files..."
-          find ./firmware.bin_extract -type f -exec strings -n 5 {} + > all_extracted_strings.txt || true
-          
-          echo "Searching for potential keys and ZTE magic words..."
-          grep -r -a -i -E "aes|key|cspd|decrypt|zte_|H188|F288|0x0271|password|admin" all_extracted_strings.txt > potential_keys.txt || true
-          
-          echo "Finished hunting. Check the artifacts later!"
-
-      # 5. Locate a valid binary for Ghidra
+      # 5. Find the largest file (This is the MIPS Linux Kernel)
       - name: Locate Target Binary
         id: find_target
         run: |
-          # First, try to find a real ELF file (Kernel, cspd, busybox, etc.)
-          echo "Searching for ELF executables..."
-          find ./firmware.bin_extract -type f -exec file {} + | grep "ELF" > elf_files.txt || true
-          TARGET_BIN=$(head -n 1 elf_files.txt | cut -d: -f1)
-          
-          # If no ELF is found, fallback to the largest file (which might be the encrypted blob)
-          if [ -z "$TARGET_BIN" ]; then
-             echo "No ELF found, falling back to largest file (might be encrypted)..."
-             TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
-          fi
-          
+          # Find the largest extracted file
+          TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      # 6. Prepare the Decompiler Script
+      # 6. Create the decompiler script
       - name: Create Decompile Script
         run: |
           mkdir -p ghidra_scripts
@@ -104,27 +85,18 @@ jobs:
           }
           EOF
 
-      # 7. Run Ghidra
+      # 7. Run Ghidra (FORCED MIPS LITTLE ENDIAN)
       - name: Run Ghidra and Decompile
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
           
-          # We try to auto-detect. If it fails on a raw binary, we force ARM (common for ZTE)
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor ARM:LE:32:v7 -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite || \
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
+          # We tell Ghidra exactly what architecture to use here:
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor MIPS:LE:32:default -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
 
-      # 8. Upload ALL the results
+      # 8. Upload the C code for the AI
       - name: Upload Decompiled Code
         uses: actions/upload-artifact@v4
         with:
           name: decompiled-code-txt
           path: decompiled_code.txt
-          
-      - name: Upload Key Hunt Results
-        uses: actions/upload-artifact@v4
-        with:
-          name: key-hunt-results
-          path: |
-            potential_keys.txt
-            all_extracted_strings.txt
