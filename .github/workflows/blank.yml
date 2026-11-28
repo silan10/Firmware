@@ -1,4 +1,4 @@
-name: ZTE Final Extraction
+name: ZTE Manual RootFS Extract
 
 on:
   push:
@@ -15,52 +15,53 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio binwalk
+          sudo apt-get install -y python3 python3-pip binutils squashfs-tools genromfs jffs2dump mtd-utils cpio unzip
           pip install unblob
 
-      # 1. Extract outer firmware (Unblob + Binwalk with correct flags)
-      - name: Extract Original Firmware
+      # 1. Carve the exact RootFS based on your report.json
+      - name: Carve RootFS
         run: |
-          echo "Running Unblob..."
-          unblob firmware.bin || true
+          echo "Carving RootFS from 4194304, length 9785552..."
+          dd if=firmware.bin of=my_rootfs.bin bs=1 skip=4194304 count=9785552
           
-          echo "Running Binwalk with exact root flags..."
-          # The magic combination to bypass Ubuntu's Binwalk security wrapper
-          sudo binwalk -eM --run-as=root firmware.bin || true
+          echo "Checking magic bytes..."
+          xxd -l 16 my_rootfs.bin
 
-      # 2. Deep scan the uncompressed kernel
-      - name: Deep Scan Uncompressed Kernel
+      # 2. Try SquashFS
+      - name: Extract SquashFS
         run: |
-          KERNEL=$(find . -name "lzma.uncompressed" | head -n 1)
-          if [ -n "$KERNEL" ]; then
-            echo "Found kernel: $KERNEL"
-            echo "Running Binwalk on kernel..."
-            sudo binwalk -eM --run-as=root "$KERNEL" || true
-            echo "Running Unblob on kernel..."
-            unblob "$KERNEL" || true
-          else
-            echo "No uncompressed kernel found. Skipping."
+          mkdir -p squashfs_extract
+          unsquashfs -d squashfs_extract my_rootfs.bin || true
+
+      # 3. Try JFFS2 (ZTE often uses this)
+      - name: Extract JFFS2
+        run: |
+          mkdir -p jffs2_extract
+          # Try binwalk's JFFS2 extractor
+          binwalk -eM my_rootfs.bin || true
+          # Try the specific ZTE tool script you found earlier
+          if [ -f ~/zte-router-tools/tools/extract_jffs2_windows.py ]; then
+            python3 ~/zte-router-tools/tools/extract_jffs2_windows.py my_rootfs.bin jffs2_extract || true
           fi
 
-      # 3. Unpack any CPIO (Initramfs) archives found
-      - name: Unpack CPIO Archives
+      # 4. The "Hail Mary" - Just grep for files
+      - name: Search for Web Files and Configs
         run: |
-          echo "Searching for CPIO archives..."
-          # Find all cpio files, create a folder for each, and unpack it
-          find . -name "*.cpio" -type f | while read -r f; do
-            echo "Extracting $f"
-            DIR="extracted_$(basename $f)"
-            mkdir -p "$DIR"
-            cd "$DIR"
-            sudo cpio -idmv < "../$f" || true
-            cd ..
-          done
+          echo "Searching for web files and configs..."
+          strings -n 5 my_rootfs.bin > rootfs_strings.txt
+          
+          # Extract anything that looks like HTML or JS
+          grep -a -i -E "<html|<script|/etc/passwd|/etc/shadow|admin|password|WDS|QoS" rootfs_strings.txt > web_and_configs.txt || true
 
-      # 4. Upload everything so you can inspect it
-      - name: Upload Extracted Data
+      # 5. Upload EVERYTHING
+      - name: Upload Extracted Files
         uses: actions/upload-artifact@v4
         with:
-          name: zte-rootfs-extraction
+          name: zte-rootfs-final
           path: |
-            ./
-            !./.git/
+            my_rootfs.bin
+            squashfs_extract/
+            jffs2_extract/
+            _my_rootfs.bin.extracted/
+            rootfs_strings.txt
+            web_and_configs.txt
