@@ -12,10 +12,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # FIXED: Removed jffs2dump, added mtd-utils and binwalk
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-pip binutils squashfs-tools genromfs jffs2dump mtd-utils cpio unzip
+          sudo apt-get install -y python3 python3-pip binutils squashfs-tools mtd-utils cpio unzip binwalk
           pip install unblob
 
       # 1. Carve the exact RootFS based on your report.json
@@ -24,33 +25,37 @@ jobs:
           echo "Carving RootFS from 4194304, length 9785552..."
           dd if=firmware.bin of=my_rootfs.bin bs=1 skip=4194304 count=9785552
           
-          echo "Checking magic bytes..."
+          echo "Checking magic bytes (Look at this output!):"
           xxd -l 16 my_rootfs.bin
+          
+          echo "Checking file type:"
+          file my_rootfs.bin
 
       # 2. Try SquashFS
       - name: Extract SquashFS
         run: |
-          mkdir -p squashfs_extract
-          unsquashfs -d squashfs_extract my_rootfs.bin || true
+          echo "Attempting SquashFS extraction..."
+          unsquashfs -d squashfs_extract my_rootfs.bin || echo "Not a SquashFS file."
 
-      # 3. Try JFFS2 (ZTE often uses this)
-      - name: Extract JFFS2
+      # 3. Try JFFS2 and Binwalk
+      - name: Extract JFFS2 / Binwalk
         run: |
-          mkdir -p jffs2_extract
-          # Try binwalk's JFFS2 extractor
+          echo "Attempting Binwalk extraction..."
           binwalk -eM my_rootfs.bin || true
-          # Try the specific ZTE tool script you found earlier
-          if [ -f ~/zte-router-tools/tools/extract_jffs2_windows.py ]; then
-            python3 ~/zte-router-tools/tools/extract_jffs2_windows.py my_rootfs.bin jffs2_extract || true
+          
+          # If binwalk extracted it, it usually creates a folder named _my_rootfs.bin.extracted
+          if [ -d "_my_rootfs.bin.extracted" ]; then
+            echo "Binwalk extraction successful!"
+            ls -la _my_rootfs.bin.extracted/
           fi
 
-      # 4. The "Hail Mary" - Just grep for files
-      - name: Search for Web Files and Configs
+      # 4. The Fallback: String extraction
+      - name: Extract Strings
         run: |
-          echo "Searching for web files and configs..."
-          strings -n 5 my_rootfs.bin > rootfs_strings.txt
+          echo "Extracting strings in case filesystem is encrypted..."
+          strings -n 6 my_rootfs.bin > rootfs_strings.txt
           
-          # Extract anything that looks like HTML or JS
+          # Hunt for the web interface and configs
           grep -a -i -E "<html|<script|/etc/passwd|/etc/shadow|admin|password|WDS|QoS" rootfs_strings.txt > web_and_configs.txt || true
 
       # 5. Upload EVERYTHING
@@ -61,7 +66,6 @@ jobs:
           path: |
             my_rootfs.bin
             squashfs_extract/
-            jffs2_extract/
             _my_rootfs.bin.extracted/
             rootfs_strings.txt
             web_and_configs.txt
