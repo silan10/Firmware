@@ -12,66 +12,63 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v3
+      # 1. Use Java 25 to match Ghidra 12.2
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
         with:
-          java-version: '21'
+          java-version: '25'
           distribution: 'temurin'
 
+      # 2. Cache Ghidra 12.2
+      # (Changed the key to v2 so GitHub knows to download the new version)
       - name: Cache Ghidra
         id: cache-ghidra
         uses: actions/cache@v4
         with:
-          path: ghidra_11.0.3_PUBLIC
-          key: ${{ runner.os }}-ghidra-v1
+          path: ghidra_12.2_PUBLIC
+          key: ${{ runner.os }}-ghidra-12.2-v2
 
+      # 3. Download Ghidra 12.2
       - name: Download Ghidra
         if: steps.cache-ghidra.outputs.cache-hit != 'true'
         run: |
-          wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
-          unzip ghidra_11.0.3_PUBLIC_20240410.zip
+          wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
+          unzip ghidra_12.2_PUBLIC_20261016.zip
 
       - name: Install dependencies (Unblob)
         run: |
           sudo apt-get update
-          # Install Python and Unblob dependencies
-          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full
+          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils
           pip install unblob
 
-      # --- EXTRACT USING UNBLOB INSTEAD OF BINWALK ---
       - name: Extract Firmware with Unblob
         run: |
           unblob firmware.bin
 
-      # --- FIND AN ACTUAL EXECUTABLE (ELF) ---
       - name: Locate Target Binary
         id: find_target
         run: |
-          # Unblob extracts to a folder ending in _extract
-          # We want to find the largest ELF file (executable) in the extracted file system
-          TARGET_BIN=$(find . -type d -name "*_extract" -exec find {} -type f -exec file {} \; \; | grep "ELF 32-bit" | head -n 1 | cut -d: -f1)
+          echo "Searching for ELF executables in firmware.bin_extract..."
+          find ./firmware.bin_extract -type f -exec file {} + | grep "ELF" > elf_files.txt || true
+          TARGET_BIN=$(head -n 1 elf_files.txt | cut -d: -f1)
           
-          # If no ELF found, just grab the largest file
           if [ -z "$TARGET_BIN" ]; then
-             TARGET_BIN=$(find . -type f ! -name "*.zip" ! -name "*.bin" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+             echo "No ELF found, falling back to largest file..."
+             TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           fi
           
           echo "Found target file: $TARGET_BIN"
-          if [ -z "$TARGET_BIN" ]; then
-            echo "No files extracted. Exiting."
-            exit 1
-          fi
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      - name: Run Ghidra Headless
+      # 4. Run Ghidra 12.2 and export the .gzf file
+      - name: Run Ghidra Headless and Export
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
-          # Ghidra should auto-detect the architecture for ELF files, so we remove the -processor flag
-          ./ghidra_11.0.3_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -overwrite
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -overwrite -export /home/runner/work/Firmware/Firmware/analyzed_binary.gzf
 
-      - name: Upload Ghidra Project as Artifact
+      - name: Upload Analyzed Binary (GZF)
         uses: actions/upload-artifact@v4
         with:
-          name: ghidra-project
-          path: ghidra_project/
+          name: analyzed-binary-gzf
+          path: analyzed_binary.gzf
