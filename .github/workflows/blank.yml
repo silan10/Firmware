@@ -12,24 +12,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 1. Use Java 25 to match Ghidra 12.2
       - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
           java-version: '25'
           distribution: 'temurin'
 
-      # 2. Cache Ghidra 12.2
-      # (Changed the key to v2 so GitHub knows to download the new version)
-      - name: Cache Ghidra
+      - name: Cache Ghidra 12.2
         id: cache-ghidra
         uses: actions/cache@v4
         with:
           path: ghidra_12.2_PUBLIC
           key: ${{ runner.os }}-ghidra-12.2-v2
 
-      # 3. Download Ghidra 12.2
-      - name: Download Ghidra
+      - name: Download Ghidra 12.2
         if: steps.cache-ghidra.outputs.cache-hit != 'true'
         run: |
           wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
@@ -60,15 +56,42 @@ jobs:
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      # 4. Run Ghidra 12.2 and export the .gzf file
-      - name: Run Ghidra Headless and Export
+      # --- CREATE THE DECOMPILE SCRIPT ---
+      - name: Create Decompile Script
+        run: |
+          cat << 'EOF' > DecompileAll.java
+          import ghidra.app.script.GhidraScript;
+          import ghidra.app.decompiler.*;
+          import ghidra.program.model.listing.*;
+          import java.io.*;
+
+          public class DecompileAll extends GhidraScript {
+              public void run() throws Exception {
+                  DecompInterface decomp = new DecompInterface();
+                  decomp.openProgram(currentProgram);
+                  FileWriter writer = new FileWriter("/home/runner/work/Firmware/Firmware/decompiled_code.txt");
+                  
+                  for (Function func : currentProgram.getFunctionManager().getFunctions(true)) {
+                      DecompileResults res = decomp.decompileFunction(func, 60, monitor);
+                      if (res.decompileCompleted()) {
+                          writer.write("// Function: " + func.getName() + "\n");
+                          writer.write(res.getDecompiledFunction().getC() + "\n\n");
+                      }
+                  }
+                  writer.close();
+              }
+          }
+          EOF
+
+      # --- RUN GHIDRA AND EXECUTE THE SCRIPT ---
+      - name: Run Ghidra and Decompile
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -overwrite -export /home/runner/work/Firmware/Firmware/analyzed_binary.gzf
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -postScript DecompileAll.java -overwrite
 
-      - name: Upload Analyzed Binary (GZF)
+      - name: Upload Decompiled Code
         uses: actions/upload-artifact@v4
         with:
-          name: analyzed-binary-gzf
-          path: analyzed_binary.gzf
+          name: decompiled-code-txt
+          path: decompiled_code.txt
