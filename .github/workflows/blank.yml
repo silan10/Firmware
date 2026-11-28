@@ -1,4 +1,4 @@
-name: ZTE Final RootFS Extraction
+name: ZTE Final Extraction
 
 on:
   push:
@@ -18,52 +18,49 @@ jobs:
           sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio binwalk
           pip install unblob
 
-      # 1. Extract outer firmware
-      - name: Extract outer Firmware with Unblob
+      # 1. Extract outer firmware (Unblob + Binwalk with correct flags)
+      - name: Extract Original Firmware
         run: |
+          echo "Running Unblob..."
           unblob firmware.bin || true
-
-      # 2. Find the uncompressed kernel
-      - name: Locate Target Binary
-        id: find_target
-        run: |
-          # Look for the uncompressed kernel first
-          UNCOMPRESSED=$(find ./firmware.bin_extract -name "lzma.uncompressed" | head -n 1)
           
-          # If not found, grab the largest file
-          if [ -z "$UNCOMPRESSED" ]; then
-             UNCOMPRESSED=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+          echo "Running Binwalk with exact root flags..."
+          # The magic combination to bypass Ubuntu's Binwalk security wrapper
+          sudo binwalk -eM --run-as=root firmware.bin || true
+
+      # 2. Deep scan the uncompressed kernel
+      - name: Deep Scan Uncompressed Kernel
+        run: |
+          KERNEL=$(find . -name "lzma.uncompressed" | head -n 1)
+          if [ -n "$KERNEL" ]; then
+            echo "Found kernel: $KERNEL"
+            echo "Running Binwalk on kernel..."
+            sudo binwalk -eM --run-as=root "$KERNEL" || true
+            echo "Running Unblob on kernel..."
+            unblob "$KERNEL" || true
+          else
+            echo "No uncompressed kernel found. Skipping."
           fi
-          
-          echo "Found target file: $UNCOMPRESSED"
-          echo "TARGET_PATH=$UNCOMPRESSED" >> $GITHUB_ENV
 
-      # 3. Force Binwalk to extract as root (Fixes the previous error)
-      - name: Extract Inner RootFS
+      # 3. Unpack any CPIO (Initramfs) archives found
+      - name: Unpack CPIO Archives
         run: |
-          mkdir -p final_extract
-          cd final_extract
-          
-          echo "Running Binwalk with sudo..."
-          # Using sudo fixes the "must be run with root privileges" error
-          sudo binwalk -eM "../$TARGET_PATH" || true
-          
-          echo "Attempting CPIO extraction..."
-          # Find and unpack any CPIO archives
-          for f in $(find . -name "*.cpio"); do
+          echo "Searching for CPIO archives..."
+          # Find all cpio files, create a folder for each, and unpack it
+          find . -name "*.cpio" -type f | while read -r f; do
             echo "Extracting $f"
-            mkdir -p "cpio_out_$(basename $f)"
-            cd "cpio_out_$(basename $f)"
-            cpio -idmv < "../$f" || true
+            DIR="extracted_$(basename $f)"
+            mkdir -p "$DIR"
+            cd "$DIR"
+            sudo cpio -idmv < "../$f" || true
             cd ..
           done
-          
-          echo "Extraction complete. Files found:"
-          find . -type f | head -n 50
 
-      # 4. Upload EVERYTHING
+      # 4. Upload everything so you can inspect it
       - name: Upload Extracted Data
         uses: actions/upload-artifact@v4
         with:
-          name: final-rootfs-files
-          path: final_extract/
+          name: zte-rootfs-extraction
+          path: |
+            ./
+            !./.git/
