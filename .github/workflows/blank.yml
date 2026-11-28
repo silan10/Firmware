@@ -1,4 +1,4 @@
-name: Extract ZTE RootFS
+name: Extract ZTE Inner RootFS
 
 on:
   push:
@@ -18,31 +18,49 @@ jobs:
           sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs cpio binwalk
           pip install unblob
 
-      # 1. Carve out the end of the file (Skip the 10MB kernel)
-      - name: Carve RootFS Region
+      - name: Extract outer Firmware
         run: |
-          echo "Skipping the first 14MB to find the hidden file system..."
-          # dd skips the first 14MB (14000000 bytes) and saves the rest
-          dd if=firmware.bin of=rootfs_region.bin bs=1M skip=14 || true
+          unblob firmware.bin || true
 
-      # 2. Try to extract the carved region
-      - name: Extract RootFS with Binwalk and Unblob
+      # 1. Find the 10MB Kernel file
+      - name: Locate Target Binary
+        id: find_target
         run: |
-          echo "Extracting carved region with Unblob..."
-          unblob rootfs_region.bin || true
-          
-          echo "Extracting carved region with Binwalk..."
-          binwalk -eM rootfs_region.bin || true
-          
-          echo "Attempting to unpack any CPIO archives..."
-          find . -name "*.cpio" -exec sh -c 'mkdir -p cpio_extract && cd cpio_extract && cpio -idmv < "../$1"' _ {} \; || true
+          TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+          echo "Found target file: $TARGET_BIN"
+          echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      # 3. Upload the extracted files so you can download them
-      - name: Upload Extracted Files
+      # 2. Deep extract the Kernel to find the Initramfs (RootFS)
+      - name: Extract Inner RootFS
+        run: |
+          echo "Extracting inner file system from kernel..."
+          
+          # Create a folder for the inner extraction
+          mkdir -p inner_rootfs
+          cd inner_rootfs
+          
+          # Run binwalk to carve out the initramfs (it usually finds LZMA/gzip)
+          binwalk -eM --run-as=root "../$TARGET_PATH" || true
+          
+          # Run unblob as a backup (Unblob is very good at CPIO extraction)
+          unblob "../$TARGET_PATH" || true
+          
+          # Unpack any CPIO archives that were found
+          echo "Unpacking CPIO archives..."
+          for f in $(find . -name "*.cpio"); do
+            echo "Extracting $f"
+            mkdir -p "extracted_$(basename $f)"
+            cd "extracted_$(basename $f)"
+            cpio -idmv < "../$f" || true
+            cd ..
+          done
+          
+          echo "Inner extraction complete. Listing files:"
+          find . -type f | head -n 50
+
+      # 3. Upload the actual filesystem (/etc, /www, /bin)
+      - name: Upload Extracted Inner RootFS
         uses: actions/upload-artifact@v4
         with:
-          name: extracted-rootfs-and-web
-          path: |
-            rootfs_region.bin_extract/
-            cpio_extract/
-            _rootfs_region.bin.extracted/
+          name: inner-rootfs-files
+          path: inner_rootfs/
