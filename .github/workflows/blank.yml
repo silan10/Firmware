@@ -31,24 +31,26 @@ jobs:
           wget https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
           unzip ghidra_12.2_PUBLIC_20261016.zip
 
+      # ADDED squashfs-tools and genromfs here
       - name: Install dependencies (Unblob)
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils
+          sudo apt-get install -y python3 python3-pip wget unzip p7zip-full binutils squashfs-tools genromfs
           pip install unblob
 
+      # Added || true so the action doesn't stop if one extractor fails
       - name: Extract Firmware with Unblob
         run: |
-          unblob sr75.bin
+          unblob sr75.bin || true
 
       - name: Locate Target Binary
         id: find_target
         run: |
+          # Look inside the sr75 extraction folder
           TARGET_BIN=$(find ./sr75.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      # FIX 1: Create the script inside a 'ghidra_scripts' folder
       - name: Create Decompile Script
         run: |
           mkdir -p ghidra_scripts
@@ -62,7 +64,6 @@ jobs:
               public void run() throws Exception {
                   DecompInterface decomp = new DecompInterface();
                   decomp.openProgram(currentProgram);
-                  // FIX 2: Use the absolute path so the file isn't lost
                   FileWriter writer = new FileWriter("/home/runner/work/Firmware/Firmware/decompiled_code.txt");
                   writer.write("Analyzing file: " + currentProgram.getName() + "\n\n");
                   
@@ -79,13 +80,12 @@ jobs:
           }
           EOF
 
-      # FIX 3: Point scriptPath to the new folder
       - name: Run Ghidra and Decompile
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
-          
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor ARM:LE:32:v7 -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
+          # We removed the -processor flag here so Ghidra can auto-detect the architecture of the ELF file
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -scriptPath ghidra_scripts -postScript DecompileAll.java -overwrite
 
       - name: Upload Decompiled Code
         uses: actions/upload-artifact@v4
