@@ -44,19 +44,11 @@ jobs:
       - name: Locate Target Binary
         id: find_target
         run: |
-          echo "Searching for ELF executables in firmware.bin_extract..."
-          find ./firmware.bin_extract -type f -exec file {} + | grep "ELF" > elf_files.txt || true
-          TARGET_BIN=$(head -n 1 elf_files.txt | cut -d: -f1)
-          
-          if [ -z "$TARGET_BIN" ]; then
-             echo "No ELF found, falling back to largest file..."
-             TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
-          fi
-          
+          # Grab the largest file in the unblob output
+          TARGET_BIN=$(find ./firmware.bin_extract -type f -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
           echo "Found target file: $TARGET_BIN"
           echo "TARGET_PATH=$TARGET_BIN" >> $GITHUB_ENV
 
-      # --- CREATE THE DECOMPILE SCRIPT ---
       - name: Create Decompile Script
         run: |
           cat << 'EOF' > DecompileAll.java
@@ -69,7 +61,9 @@ jobs:
               public void run() throws Exception {
                   DecompInterface decomp = new DecompInterface();
                   decomp.openProgram(currentProgram);
-                  FileWriter writer = new FileWriter("/home/runner/work/Firmware/Firmware/decompiled_code.txt");
+                  // Save to the root of the repository so GitHub can find it
+                  FileWriter writer = new FileWriter("decompiled_code.txt");
+                  writer.write("Analyzing file: " + currentProgram.getName() + "\n\n");
                   
                   for (Function func : currentProgram.getFunctionManager().getFunctions(true)) {
                       DecompileResults res = decomp.decompileFunction(func, 60, monitor);
@@ -79,16 +73,18 @@ jobs:
                       }
                   }
                   writer.close();
+                  println("Decompilation complete! File saved.");
               }
           }
           EOF
 
-      # --- RUN GHIDRA AND EXECUTE THE SCRIPT ---
       - name: Run Ghidra and Decompile
         run: |
           mkdir ghidra_project
           echo "Running Ghidra on: $TARGET_PATH"
-          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -postScript DecompileAll.java -overwrite
+          
+          # Added -processor ARM:LE:32:v7 to force Ghidra to read the .unknown file
+          ./ghidra_12.2_PUBLIC/support/analyzeHeadless /home/runner/work/Firmware/Firmware/ghidra_project MyProject -import "$TARGET_PATH" -processor ARM:LE:32:v7 -postScript DecompileAll.java -overwrite
 
       - name: Upload Decompiled Code
         uses: actions/upload-artifact@v4
