@@ -2,7 +2,7 @@ name: GX6605S Firmware Extraction & Ghidra Analysis
 
 on:
   push:
-  workflow_dispatch: 
+  workflow_dispatch:
 
 jobs:
   analyze-firmware:
@@ -15,28 +15,27 @@ jobs:
     - name: Install Dependencies (Java 17)
       run: |
         sudo apt-get update
-        # 必须安装 Java 17，Ghidra 11.x 不兼容 Java 21/25
+        # Ghidra 11.x 需要 Java 17，不兼容 Java 21/25
         sudo apt-get install -y wget unzip openjdk-17-jre-headless python3 jq curl
-        
-        # 强制设置环境变量使用 Java 17
+
         echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> $GITHUB_ENV
         echo "PATH=$JAVA_HOME/bin:$PATH" >> $GITHUB_ENV
 
     - name: Find and Extract Firmware
       run: |
         FIRMWARE=$(find . -type f -not -path "./.git/*" -not -name "*.yml" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
-        
+
         if [ -z "$FIRMWARE" ]; then
           echo "[-] No firmware file found!"
           exit 1
         fi
-        
+
         echo "[+] Found firmware: $FIRMWARE"
         cp "$FIRMWARE" firmware.bin
-        
+
         echo "[*] Carving KERNEL partition (RomFS)..."
         dd if=firmware.bin of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
-        
+
         echo "[*] Extracting and decompressing ecos.bin.lzma using Python..."
         cat > extract_kernel.py << 'PYEOF'
         import struct, sys, lzma
@@ -54,7 +53,7 @@ jobs:
         data_start = (idx + len(target) + 1 + 15) & ~15
         lzma_sig = b'\x5d\x00\x00'
         sig_idx = data.find(lzma_sig, data_start, data_start + 64)
-        
+
         if sig_idx != -1:
             data_start = sig_idx
 
@@ -63,14 +62,14 @@ jobs:
         try:
             decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
             decompressed_data = decompressor.decompress(compressed_data)
-            
+
             with open("ecos_kernel.bin", "wb") as out:
                 out.write(decompressed_data)
         except Exception as e:
             print(f"[-] Decompression failed: {e}")
             sys.exit(1)
         PYEOF
-        
+
         python3 extract_kernel.py
         ls -lh ecos_kernel.bin
 
@@ -79,19 +78,22 @@ jobs:
         # 1. 下载并解压 Ghidra 11.0.3
         wget -q https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
         unzip -q ghidra_11.0.3_PUBLIC_20240410.zip
-        
+
         GHIDRA_DIR="$(pwd)/ghidra_11.0.3_PUBLIC"
         EXT_DIR="$GHIDRA_DIR/Ghidra/Extensions"
         echo "GHIDRA_PATH=$GHIDRA_DIR" >> $GITHUB_ENV
-        
-        # 2. 固定下载适配 Ghidra 11.0 的预编译扩展 ZIP
-        echo "[*] Downloading C-SKY extension v0.1.4..."
-        wget -q https://github.com/leommxj/ghidra_csky/releases/download/v0.1.4/ghidra_11.0_PUBLIC_20240617_CSKY.zip -O csky_ext.zip
-        
-        # 3. 解压扩展 ZIP 到 Ghidra 扩展目录 (会生成 CSKY 文件夹)
+
+        # 2. 下载 C-SKY 扩展（URL 需替换为当前可用的版本）
+        echo "[*] Downloading C-SKY extension..."
+        # ⚠️ 前往 https://github.com/leommxj/ghidra_csky/releases
+        #    找到与 Ghidra 11.0.3 兼容的最新 .zip 资产，替换下面两处占位内容：
+        wget --tries=3 --waitretry=5 -O csky_ext.zip \
+          "https://github.com/leommxj/ghidra_csky/releases/download/VERSION_PLACEHOLDER/FILENAME_PLACEHOLDER.zip"
+
+        # 3. 解压扩展 ZIP 到 Ghidra 扩展目录
         mkdir -p "$EXT_DIR"
         unzip -q csky_ext.zip -d "$EXT_DIR"
-        
+
         # 4. 验证扩展是否就位
         echo "[*] Installed extensions:"
         ls -la "$EXT_DIR"
@@ -120,10 +122,9 @@ jobs:
     - name: Analyze Kernel with Ghidra Headless
       run: |
         mkdir ghidra_proj
-        
-        # 验证 Java 版本
+
         java -version
-        
+
         $GHIDRA_PATH/support/analyzeHeadless $(pwd)/ghidra_proj GX6605S_Project \
           -import $(pwd)/ecos_kernel.bin \
           -processor "C-SKY:LE:32:default" \
