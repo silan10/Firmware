@@ -12,10 +12,15 @@ jobs:
     - name: Checkout Repository
       uses: actions/checkout@v4
 
-    - name: Install Dependencies
+    - name: Install Dependencies (Java 17)
       run: |
         sudo apt-get update
-        sudo apt-get install -y wget unzip default-jre python3 jq curl
+        # 必须安装 Java 17，Ghidra 11.x 不兼容 Java 21/25
+        sudo apt-get install -y wget unzip openjdk-17-jre-headless python3 jq curl
+        
+        # 强制设置环境变量使用 Java 17
+        echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> $GITHUB_ENV
+        echo "PATH=$JAVA_HOME/bin:$PATH" >> $GITHUB_ENV
 
     - name: Find and Extract Firmware
       run: |
@@ -28,10 +33,9 @@ jobs:
         
         echo "[+] Found firmware: $FIRMWARE"
         cp "$FIRMWARE" firmware.bin
-        FIRMWARE="firmware.bin"
         
         echo "[*] Carving KERNEL partition (RomFS)..."
-        dd if="$FIRMWARE" of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
+        dd if=firmware.bin of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
         
         echo "[*] Extracting and decompressing ecos.bin.lzma using Python..."
         cat > extract_kernel.py << 'PYEOF'
@@ -47,43 +51,27 @@ jobs:
             print("[-] 'ecos.bin.lzma' string not found in ROMFS.")
             sys.exit(1)
 
-        print(f"[+] Found 'ecos.bin.lzma' string at offset {hex(idx)}")
-
         data_start = (idx + len(target) + 1 + 15) & ~15
-        print(f"[+] File data should start at offset {hex(data_start)}")
-
         lzma_sig = b'\x5d\x00\x00'
         sig_idx = data.find(lzma_sig, data_start, data_start + 64)
         
         if sig_idx != -1:
-            print(f"[+] Found LZMA signature at offset {hex(sig_idx)}")
             data_start = sig_idx
-        else:
-            print("[!] LZMA signature not found near data_start, extracting from data_start anyway...")
 
         compressed_data = data[data_start:]
 
-        print("[+] Decompressing LZMA stream...")
         try:
             decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
             decompressed_data = decompressor.decompress(compressed_data)
             
             with open("ecos_kernel.bin", "wb") as out:
                 out.write(decompressed_data)
-                
-            print(f"[+] Decompression finished. Ignored {len(decompressor.unused_data)} bytes of trailing padding.")
-            print(f"[+] Successfully decompressed kernel to ecos_kernel.bin ({len(decompressed_data)} bytes)")
         except Exception as e:
             print(f"[-] Decompression failed: {e}")
             sys.exit(1)
         PYEOF
         
         python3 extract_kernel.py
-        
-        if [ ! -s ecos_kernel.bin ]; then
-          echo "[-] Fatal: ecos_kernel.bin is empty."
-          exit 1
-        fi
         ls -lh ecos_kernel.bin
 
     - name: Download and Setup Ghidra with C-SKY Extension
@@ -96,21 +84,11 @@ jobs:
         EXT_DIR="$GHIDRA_DIR/Ghidra/Extensions"
         echo "GHIDRA_PATH=$GHIDRA_DIR" >> $GITHUB_ENV
         
-        # 2. 使用 GitHub API 获取最新的 C-SKY 扩展下载链接
-        echo "[*] Fetching latest C-SKY extension release..."
-        # 这里我们尝试获取最新的 release asset，如果版本不兼容可能会失败，届时需要手动指定旧版本
-        ASSET_URL=$(curl -s https://api.github.com/repos/leommxj/ghidra_csky/releases/latest | jq -r '.assets[0].browser_download_url')
+        # 2. 固定下载适配 Ghidra 11.0 的预编译扩展 ZIP
+        echo "[*] Downloading C-SKY extension v0.1.4..."
+        wget -q https://github.com/leommxj/ghidra_csky/releases/download/v0.1.4/ghidra_11.0_PUBLIC_20240617_CSKY.zip -O csky_ext.zip
         
-        if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" == "null" ]; then
-          echo "[-] Could not find release asset. Falling back to v0.1.4..."
-          # 如果最新版无法获取，回退到 v0.1.4
-          wget -q https://github.com/leommxj/ghidra_csky/releases/download/v0.1.4/ghidra_11.0_PUBLIC_20240617_CSKY.zip -O csky_ext.zip
-        else
-          echo "[+] Downloading $ASSET_URL"
-          wget -q "$ASSET_URL" -O csky_ext.zip
-        fi
-        
-        # 3. 解压扩展 ZIP 到 Ghidra 扩展目录
+        # 3. 解压扩展 ZIP 到 Ghidra 扩展目录 (会生成 CSKY 文件夹)
         mkdir -p "$EXT_DIR"
         unzip -q csky_ext.zip -d "$EXT_DIR"
         
@@ -142,6 +120,9 @@ jobs:
     - name: Analyze Kernel with Ghidra Headless
       run: |
         mkdir ghidra_proj
+        
+        # 验证 Java 版本
+        java -version
         
         $GHIDRA_PATH/support/analyzeHeadless $(pwd)/ghidra_proj GX6605S_Project \
           -import $(pwd)/ecos_kernel.bin \
