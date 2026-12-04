@@ -2,9 +2,7 @@ name: GX6605S Firmware Extraction & Ghidra Analysis
 
 on:
   push:
-    paths:
-      - '*.bin'
-  workflow_dispatch: # Allows you to run it manually from the Actions tab
+  workflow_dispatch: 
 
 jobs:
   analyze-firmware:
@@ -19,23 +17,33 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y binwalk squashfs-tools xz-utils wget unzip default-jre python3
 
-    - name: Extract Firmware and Kernel
+    - name: Find and Extract Firmware
       run: |
-        # 1. Find the .bin file
-        FIRMWARE=$(ls *.bin | head -n 1)
-        echo "Extracting $FIRMWARE"
+        # Find the largest file in the repo (ignoring .git and .github) - this is definitely the firmware
+        FIRMWARE=$(find . -type f -not -path "./.git/*" -not -path "./.github/*" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
         
-        # 2. Run binwalk to extract the RomFS (which contains ecos.bin.lzma)
+        if [ -z "$FIRMWARE" ]; then
+          echo "[-] No firmware file found in repository!"
+          exit 1
+        fi
+        
+        echo "[+] Found firmware: $FIRMWARE"
+        ls -lh "$FIRMWARE"
+        
+        # Rename it to a standard name to avoid issues with spaces
+        cp "$FIRMWARE" firmware.bin
+        FIRMWARE="firmware.bin"
+        
+        echo "[*] Running binwalk..."
         binwalk -e "$FIRMWARE" || true
         
-        # 3. Find the ecos.bin.lzma file
+        echo "[*] Searching for ecos.bin.lzma..."
         KERNEL_LZMA=$(find _*.extracted -name "ecos.bin.lzma" | head -n 1)
         
         if [ -z "$KERNEL_LZMA" ]; then
           echo "[-] Could not find ecos.bin.lzma via binwalk. Trying manual carve..."
-          # Fallback: Carve the KERNEL partition directly (offset 0x30000, size 2.44MB)
+          # Fallback: Carve the KERNEL partition (offset 0x30000, size 2.44MB)
           dd if="$FIRMWARE" of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
-          # The KERNEL partition is a RomFS. Binwalk can extract this specific file.
           binwalk -e KERNEL_partition.bin || true
           KERNEL_LZMA=$(find _KERNEL_partition.bin.extracted -name "ecos.bin.lzma" | head -n 1)
         fi
@@ -47,11 +55,17 @@ jobs:
         
         echo "[+] Found $KERNEL_LZMA, decompressing..."
         xz -dc --format=lzma "$KERNEL_LZMA" > ecos_kernel.bin
+        
+        if [ ! -s ecos_kernel.bin ]; then
+          echo "[-] Fatal: ecos_kernel.bin is empty. Decompression failed."
+          exit 1
+        fi
+        
+        echo "[+] Successfully decompressed kernel:"
         ls -lh ecos_kernel.bin
 
     - name: Download and Setup Ghidra
       run: |
-        # Download Ghidra 11.0.3
         wget -q https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
         unzip -q ghidra_11.0.3_PUBLIC_20240410.zip
         echo "GHIDRA_PATH=$(pwd)/ghidra_11.0.3_PUBLIC" >> $GITHUB_ENV
@@ -62,40 +76,24 @@ jobs:
         cat << 'EOF' > ghidra_scripts/ExportDisassembly.py
         # @category GX6605S
         # @runtime Jython
-
         import os
-        from ghidra.app.decompiler import DecompInterface
-
         def run():
             print("Starting export...")
             program = getCurrentProgram()
-            
-            # 1. Export Strings
-            print("Exporting strings...")
-            string_table = program.getListing().getDefinedData(True)
             with open("kernel_strings.txt", "w") as f:
-                for data in string_table:
+                for data in program.getListing().getDefinedData(True):
                     if data.getValue() is not None:
                         f.write(str(data.getAddress()) + " : " + str(data.getValue()) + "\n")
-                        
-            # 2. Export Full Disassembly
-            print("Exporting disassembly...")
             with open("disassembly.txt", "w") as f:
-                instructions = program.getListing().getInstructions(True)
-                for inst in instructions:
+                for inst in program.getListing().getInstructions(True):
                     f.write(str(inst.getAddress()) + " : " + str(inst) + "\n")
-                    
             print("Export complete!")
-
         run()
         EOF
 
     - name: Analyze Kernel with Ghidra Headless
       run: |
         mkdir ghidra_proj
-        
-        # Run Ghidra Headless
-        # We use Base Address 0x0 as a default for raw eCos kernels
         $GHIDRA_PATH/support/analyzeHeadless $(pwd)/ghidra_proj GX6605S_Project \
           -import $(pwd)/ecos_kernel.bin \
           -processor "C-SKY:LE:32:default" \
