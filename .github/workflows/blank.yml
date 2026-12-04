@@ -15,46 +15,65 @@ jobs:
     - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y binwalk squashfs-tools xz-utils wget unzip default-jre python3
+        sudo apt-get install -y binwalk xz-utils wget unzip default-jre python3
 
     - name: Find and Extract Firmware
       run: |
-        # Find the largest file in the repo (ignoring .git and .github) - this is definitely the firmware
-        FIRMWARE=$(find . -type f -not -path "./.git/*" -not -path "./.github/*" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+        # Find the largest file in the repo (this is the firmware)
+        FIRMWARE=$(find . -type f -not -path "./.git/*" -not -name "*.yml" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
         
         if [ -z "$FIRMWARE" ]; then
-          echo "[-] No firmware file found in repository!"
+          echo "[-] No firmware file found!"
           exit 1
         fi
         
         echo "[+] Found firmware: $FIRMWARE"
-        ls -lh "$FIRMWARE"
         
-        # Rename it to a standard name to avoid issues with spaces
+        # Rename to firmware.bin to avoid issues with spaces/long names
         cp "$FIRMWARE" firmware.bin
         FIRMWARE="firmware.bin"
         
-        echo "[*] Running binwalk..."
-        binwalk -e "$FIRMWARE" || true
+        echo "[*] Carving KERNEL partition (RomFS)..."
+        # The RomFS is at offset 0x30000 (196608) and is 2500688 bytes long
+        dd if="$FIRMWARE" of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
         
-        echo "[*] Searching for ecos.bin.lzma..."
-        KERNEL_LZMA=$(find _*.extracted -name "ecos.bin.lzma" | head -n 1)
+        echo "[*] Extracting ecos.bin.lzma using Python..."
+        # Create a quick Python script to parse the RomFS and extract the file
+        cat > extract_romfs.py << 'PYEOF'
+        import struct, sys
+        with open("KERNEL_partition.bin", "rb") as f:
+            data = f.read()
+        if not data.startswith(b"-rom1fs-"):
+            print("[-] Not a RomFS file"); sys.exit(1)
+        full_size = struct.unpack(">I", data[8:12])[0]
+        vol_name_len = data.find(b'\x00', 16) - 16
+        offset = (16 + vol_name_len + 1 + 15) & ~15
+        while offset < full_size:
+            if offset + 16 > len(data): break
+            next_header = struct.unpack(">I", data[offset:offset+4])[0]
+            if next_header == 0: break
+            file_type = struct.unpack(">I", data[offset+4:offset+8])[0]
+            name_len = data.find(b'\x00', offset+12) - (offset+12)
+            file_name = data[offset+12:offset+12+name_len].decode('latin-1')
+            if file_type == 3:
+                data_offset = (offset + 12 + name_len + 1 + 15) & ~15
+                file_size = next_header - data_offset
+                if file_size > 0:
+                    with open(file_name, "wb") as out:
+                        out.write(data[data_offset:data_offset+file_size])
+                    print(f"[+] Extracted {file_name} ({file_size} bytes)")
+            offset = next_header
+        PYEOF
         
-        if [ -z "$KERNEL_LZMA" ]; then
-          echo "[-] Could not find ecos.bin.lzma via binwalk. Trying manual carve..."
-          # Fallback: Carve the KERNEL partition (offset 0x30000, size 2.44MB)
-          dd if="$FIRMWARE" of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
-          binwalk -e KERNEL_partition.bin || true
-          KERNEL_LZMA=$(find _KERNEL_partition.bin.extracted -name "ecos.bin.lzma" | head -n 1)
-        fi
+        python3 extract_romfs.py
         
-        if [ -z "$KERNEL_LZMA" ]; then
-          echo "[-] Fatal: Could not extract ecos.bin.lzma."
+        if [ ! -f "ecos.bin.lzma" ]; then
+          echo "[-] Fatal: Failed to extract ecos.bin.lzma"
           exit 1
         fi
         
-        echo "[+] Found $KERNEL_LZMA, decompressing..."
-        xz -dc --format=lzma "$KERNEL_LZMA" > ecos_kernel.bin
+        echo "[+] Decompressing ecos.bin.lzma..."
+        xz -dc --format=lzma ecos.bin.lzma > ecos_kernel.bin
         
         if [ ! -s ecos_kernel.bin ]; then
           echo "[-] Fatal: ecos_kernel.bin is empty. Decompression failed."
@@ -73,7 +92,7 @@ jobs:
     - name: Create Ghidra Python Script
       run: |
         mkdir -p ghidra_scripts
-        cat << 'EOF' > ghidra_scripts/ExportDisassembly.py
+        cat > ghidra_scripts/ExportDisassembly.py << 'PYEOF'
         # @category GX6605S
         # @runtime Jython
         import os
@@ -89,7 +108,7 @@ jobs:
                     f.write(str(inst.getAddress()) + " : " + str(inst) + "\n")
             print("Export complete!")
         run()
-        EOF
+        PYEOF
 
     - name: Analyze Kernel with Ghidra Headless
       run: |
