@@ -15,11 +15,10 @@ jobs:
     - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y binwalk xz-utils wget unzip default-jre python3
+        sudo apt-get install -y wget unzip default-jre python3
 
     - name: Find and Extract Firmware
       run: |
-        # Find the largest file in the repo (this is the firmware)
         FIRMWARE=$(find . -type f -not -path "./.git/*" -not -name "*.yml" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
         
         if [ -z "$FIRMWARE" ]; then
@@ -28,19 +27,15 @@ jobs:
         fi
         
         echo "[+] Found firmware: $FIRMWARE"
-        
-        # Rename to firmware.bin to avoid issues with spaces/long names
         cp "$FIRMWARE" firmware.bin
         FIRMWARE="firmware.bin"
         
         echo "[*] Carving KERNEL partition (RomFS)..."
-        # The RomFS is at offset 0x30000 (196608) and is 2500688 bytes long
         dd if="$FIRMWARE" of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
         
-        echo "[*] Extracting ecos.bin.lzma using Python..."
-        # We search for the filename string directly to avoid parsing issues
-        cat > extract_romfs.py << 'PYEOF'
-        import struct, sys
+        echo "[*] Extracting and decompressing ecos.bin.lzma using Python..."
+        cat > extract_kernel.py << 'PYEOF'
+        import struct, sys, lzma
 
         with open("KERNEL_partition.bin", "rb") as f:
             data = f.read()
@@ -54,63 +49,40 @@ jobs:
 
         print(f"[+] Found 'ecos.bin.lzma' string at offset {hex(idx)}")
 
-        # RomFS header is 12 bytes before the filename (next, spec_info, checksum)
         header_offset = idx - 12
-        if header_offset < 0:
-            print("[-] Invalid header offset.")
-            sys.exit(1)
-
-        # Read the next header pointer
         next_header = struct.unpack(">I", data[header_offset:header_offset+4])[0]
-        print(f"[+] Next header offset: {hex(next_header)}")
-
-        # Calculate data start (skip the null byte after the filename)
-        data_start = idx + len(target) + 1
+        data_start = (idx + len(target) + 1 + 15) & ~15
         
-        # RomFS pads file data to 16-byte boundary
-        data_start = (data_start + 15) & ~15
+        print(f"[+] Next header offset: {hex(next_header)}")
+        print(f"[+] Extracting file: Data starts at {hex(data_start)}")
 
-        if next_header == 0:
-            data_size = len(data) - data_start
-        else:
-            data_size = next_header - data_start
+        # The file goes to the end of the RomFS because next_header is 0
+        compressed_data = data[data_start:]
 
-        # Fallback to 4-byte padding if size is somehow negative
-        if data_size <= 0:
-            data_start = (idx + len(target) + 1 + 3) & ~3
-            if next_header == 0:
-                data_size = len(data) - data_start
-            else:
-                data_size = next_header - data_start
+        # Trim trailing RomFS padding (0x00 or 0xFF) - this is what was breaking xz!
+        original_len = len(compressed_data)
+        while len(compressed_data) > 0 and compressed_data[-1] in (0x00, 0xFF):
+            compressed_data = compressed_data[:-1]
 
-        print(f"[+] Extracting file: Data starts at {hex(data_start)}, size: {data_size} bytes")
+        print(f"[+] Trimmed {original_len - len(compressed_data)} bytes of trailing padding.")
+        print(f"[+] Actual LZMA size: {len(compressed_data)} bytes")
 
-        if data_size <= 0 or data_size > len(data):
-            print("[-] Invalid file size.")
+        try:
+            decompressed_data = lzma.decompress(compressed_data, format=lzma.FORMAT_ALONE)
+            with open("ecos_kernel.bin", "wb") as out:
+                out.write(decompressed_data)
+            print(f"[+] Successfully decompressed kernel to ecos_kernel.bin ({len(decompressed_data)} bytes)")
+        except Exception as e:
+            print(f"[-] Decompression failed: {e}")
             sys.exit(1)
-
-        with open("ecos.bin.lzma", "wb") as out:
-            out.write(data[data_start:data_start+data_size])
-
-        print("[+] Successfully extracted ecos.bin.lzma")
         PYEOF
         
-        python3 extract_romfs.py
-        
-        if [ ! -f "ecos.bin.lzma" ]; then
-          echo "[-] Fatal: Failed to extract ecos.bin.lzma"
-          exit 1
-        fi
-        
-        echo "[+] Decompressing ecos.bin.lzma..."
-        xz -dc --format=lzma ecos.bin.lzma > ecos_kernel.bin
+        python3 extract_kernel.py
         
         if [ ! -s ecos_kernel.bin ]; then
-          echo "[-] Fatal: ecos_kernel.bin is empty. Decompression failed."
+          echo "[-] Fatal: ecos_kernel.bin is empty."
           exit 1
         fi
-        
-        echo "[+] Successfully decompressed kernel:"
         ls -lh ecos_kernel.bin
 
     - name: Download and Setup Ghidra
