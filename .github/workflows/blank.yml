@@ -91,19 +91,22 @@ jobs:
         # 1. 下载并解压 Ghidra
         wget -q https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
         unzip -q ghidra_11.0.3_PUBLIC_20240410.zip
-        echo "GHIDRA_PATH=$(pwd)/ghidra_11.0.3_PUBLIC" >> $GITHUB_ENV
         
-        # 2. 创建 Ghidra 扩展目录
-        EXT_DIR="${{ env.GHIDRA_PATH }}/Ghidra/Extensions"
-        mkdir -p "$EXT_DIR"
+        # 2. 定义当前目录下的 Ghidra 路径 (使用 $(pwd) 避免环境变量未加载的问题)
+        GHIDRA_DIR="$(pwd)/ghidra_11.0.3_PUBLIC"
+        EXT_DIR="$GHIDRA_DIR/Ghidra/Extensions"
         
-        # 3. 克隆 C-SKY 扩展源码
+        # 3. 将 Ghidra 路径写入环境变量，供下一个步骤使用
+        echo "GHIDRA_PATH=$GHIDRA_DIR" >> $GITHUB_ENV
+        
+        # 4. 克隆 C-SKY 扩展源码
         git clone https://github.com/leommxj/ghidra_csky.git
         
-        # 4. 将扩展复制到 Ghidra 扩展目录
+        # 5. 将扩展复制到 Ghidra 扩展目录
+        mkdir -p "$EXT_DIR"
         cp -r ghidra_csky/C-SKY "$EXT_DIR/"
         
-        # 5. 验证扩展是否就位
+        # 6. 验证扩展是否就位
         echo "[*] Installed extensions:"
         ls -la "$EXT_DIR"
 
