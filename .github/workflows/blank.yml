@@ -15,7 +15,7 @@ jobs:
     - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y wget unzip default-jre python3
+        sudo apt-get install -y wget unzip default-jre python3 jq curl
 
     - name: Find and Extract Firmware
       run: |
@@ -88,25 +88,33 @@ jobs:
 
     - name: Download and Setup Ghidra with C-SKY Extension
       run: |
-        # 1. 下载并解压 Ghidra
+        # 1. 下载并解压 Ghidra 11.0.3
         wget -q https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
         unzip -q ghidra_11.0.3_PUBLIC_20240410.zip
         
-        # 2. 定义当前目录下的 Ghidra 路径 (使用 $(pwd) 避免环境变量未加载的问题)
         GHIDRA_DIR="$(pwd)/ghidra_11.0.3_PUBLIC"
         EXT_DIR="$GHIDRA_DIR/Ghidra/Extensions"
-        
-        # 3. 将 Ghidra 路径写入环境变量，供下一个步骤使用
         echo "GHIDRA_PATH=$GHIDRA_DIR" >> $GITHUB_ENV
         
-        # 4. 克隆 C-SKY 扩展源码
-        git clone https://github.com/leommxj/ghidra_csky.git
+        # 2. 使用 GitHub API 获取最新的 C-SKY 扩展下载链接
+        echo "[*] Fetching latest C-SKY extension release..."
+        # 这里我们尝试获取最新的 release asset，如果版本不兼容可能会失败，届时需要手动指定旧版本
+        ASSET_URL=$(curl -s https://api.github.com/repos/leommxj/ghidra_csky/releases/latest | jq -r '.assets[0].browser_download_url')
         
-        # 5. 将扩展复制到 Ghidra 扩展目录
+        if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" == "null" ]; then
+          echo "[-] Could not find release asset. Falling back to v0.1.4..."
+          # 如果最新版无法获取，回退到 v0.1.4
+          wget -q https://github.com/leommxj/ghidra_csky/releases/download/v0.1.4/ghidra_11.0_PUBLIC_20240617_CSKY.zip -O csky_ext.zip
+        else
+          echo "[+] Downloading $ASSET_URL"
+          wget -q "$ASSET_URL" -O csky_ext.zip
+        fi
+        
+        # 3. 解压扩展 ZIP 到 Ghidra 扩展目录
         mkdir -p "$EXT_DIR"
-        cp -r ghidra_csky/C-SKY "$EXT_DIR/"
+        unzip -q csky_ext.zip -d "$EXT_DIR"
         
-        # 6. 验证扩展是否就位
+        # 4. 验证扩展是否就位
         echo "[*] Installed extensions:"
         ls -la "$EXT_DIR"
 
@@ -135,7 +143,6 @@ jobs:
       run: |
         mkdir ghidra_proj
         
-        # 现在 Ghidra 已支持 C-SKY，可以正常使用 -processor 参数
         $GHIDRA_PATH/support/analyzeHeadless $(pwd)/ghidra_proj GX6605S_Project \
           -import $(pwd)/ecos_kernel.bin \
           -processor "C-SKY:LE:32:default" \
