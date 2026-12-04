@@ -61,22 +61,30 @@ jobs:
         python3 extract_kernel.py
         ls -lh ecos_kernel.bin
 
-    - name: Disassemble and Extract Strings (C-SKY toolchain)
+    - name: Extract Strings (no Docker required)
       run: |
-        echo "[*] Extracting strings (min length 6 to cut machine-code noise)..."
+        echo "[*] Extracting strings (min length 6)..."
         strings -a -n 6 ecos_kernel.bin > kernel_strings.txt
         echo "[+] kernel_strings.txt: $(wc -l < kernel_strings.txt) lines"
 
+    - name: Disassemble with C-SKY objdump (Optional)
+      continue-on-error: true
+      run: |
+        echo "[*] Attempting C-SKY objdump via Docker..."
         IMAGE="ghcr.io/cross-rs/csky-unknown-linux-gnuabiv2:0.2.5"
         if ! docker pull "$IMAGE" >/dev/null 2>&1; then
-          IMAGE="ghcr.io/cross-rs/csky-unknown-linux-gnuabiv2:main"
-          docker pull "$IMAGE"
+          echo "[!] Tag 0.2.5 unavailable, trying 'edge'..."
+          IMAGE="ghcr.io/cross-rs/csky-unknown-linux-gnuabiv2:edge"
         fi
-        echo "[*] Running C-SKY objdump..."
-        docker run --rm -v "$PWD:/work" -w /work "$IMAGE" \
-          csky-unknown-linux-gnuabiv2-objdump -D -b binary -m csky ecos_kernel.bin \
-          > kernel_full_disasm.txt
-        echo "[+] kernel_full_disasm.txt: $(wc -l < kernel_full_disasm.txt) lines"
+        if docker pull "$IMAGE" >/dev/null 2>&1; then
+          docker run --rm -v "$PWD:/work" -w /work "$IMAGE" \
+            csky-unknown-linux-gnuabiv2-objdump -D -b binary -m csky ecos_kernel.bin \
+            > kernel_full_disasm.txt
+          echo "[+] kernel_full_disasm.txt: $(wc -l < kernel_full_disasm.txt) lines"
+        else
+          echo "[!] Docker pull failed (denied). Continuing without objdump."
+          echo "objdump unavailable - Docker registry denied pull" > kernel_full_disasm.txt
+        fi
 
     - name: Download and Setup Ghidra 12.2 + C-SKY Extension v0.2.0
       run: |
@@ -118,19 +126,16 @@ jobs:
 
         program = currentProgram
 
-        # Dump Ghidra-identified strings (only actual data, no machine-code noise)
         with open("ghidra_strings.txt", "w") as f:
             for data in program.getListing().getDefinedData(True):
                 if data.getValue() is not None:
                     f.write(str(data.getAddress()) + " : " + str(data.getValue()) + "\n")
 
-        # Dump function list (address + name)
         fm = program.getFunctionManager()
         with open("ghidra_functions.txt", "w") as f:
             for func in fm.getFunctions(True):
                 f.write("%s @ %s\n" % (func.getName(), func.getEntryPoint()))
 
-        # Decompile every function to C pseudocode
         decompiler = DecompInterface()
         decompiler.openProgram(program)
         monitor = ConsoleTaskMonitor()
