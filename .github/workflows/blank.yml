@@ -109,6 +109,10 @@ jobs:
         echo "[*] Installed extensions:"
         ls -la "$EXT_DIR"
 
+        # 3. Show registered language IDs from the extension (debug aid)
+        echo "[*] Language definition files found in extension:"
+        find "$EXT_DIR" -name "*.ldefs" -exec echo "  {}" \;
+
     - name: Create Ghidra Python Script (PyGhidra)
       run: |
         mkdir -p ghidra_scripts
@@ -138,8 +142,8 @@ jobs:
 
         $GHIDRA_PATH/support/analyzeHeadless $(pwd)/ghidra_proj GX6605S_Project \
           -import $(pwd)/ecos_kernel.bin \
-          -processor "C-SKY:v2:LE:32:default" \
-          -cspec "csky_v2" \
+          -processor "CSKY_V2:LE:32:default" \
+          -cspec "default" \
           -loader BinaryLoader \
           -loader-baseAddr 0x0 \
           -scriptPath $(pwd)/ghidra_scripts \
