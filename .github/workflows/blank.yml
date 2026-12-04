@@ -77,7 +77,7 @@ jobs:
 
     - name: Download and Setup Ghidra 12.2 + C-SKY Extension v0.2.0
       run: |
-        # 1. 通过 GitHub API 解析 Ghidra 12.2 实际资产 URL，避免硬编码日期猜测
+        # 1. Resolve Ghidra 12.2 download URL via GitHub API
         echo "[*] Resolving Ghidra 12.2 download URL..."
         GHIDRA_URL=$(curl -sL \
           "https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/tags/Ghidra_12.2_build" \
@@ -86,7 +86,6 @@ jobs:
 
         if [ -z "$GHIDRA_URL" ] || [ "$GHIDRA_URL" = "null" ]; then
           echo "[-] Failed to resolve Ghidra 12.2 download URL."
-          curl -sL "https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/tags/Ghidra_12.2_build" | jq '.message // .'
           exit 1
         fi
 
@@ -97,19 +96,16 @@ jobs:
         GHIDRA_DIR="$(pwd)/$(ls -d ghidra_12.2_PUBLIC* | head -1)"
         EXT_DIR="$GHIDRA_DIR/Ghidra/Extensions"
         echo "GHIDRA_PATH=$GHIDRA_DIR" >> $GITHUB_ENV
-        echo "[+] Ghidra extracted to: $GHIDRA_DIR"
 
-        # 2. 下载 C-SKY 扩展 v0.2.0（适配 Ghidra 12.2 + JDK 25）
+        # 2. Download C-SKY extension v0.2.0
         echo "[*] Downloading C-SKY extension v0.2.0..."
         wget --tries=3 --waitretry=5 \
           "https://github.com/leommxj/ghidra_csky/releases/download/v0.2.0/ghidra_12.2_PUBLIC_20261203_CSKY.zip" \
           -O csky_ext.zip
 
-        # 3. 解压扩展 ZIP 到 Ghidra 扩展目录
         mkdir -p "$EXT_DIR"
         unzip -q csky_ext.zip -d "$EXT_DIR"
 
-        # 4. 验证扩展是否就位
         echo "[*] Installed extensions:"
         ls -la "$EXT_DIR"
 
@@ -142,7 +138,8 @@ jobs:
 
         $GHIDRA_PATH/support/analyzeHeadless $(pwd)/ghidra_proj GX6605S_Project \
           -import $(pwd)/ecos_kernel.bin \
-          -processor "C-SKY:LE:32:default" \
+          -processor "C-SKY:v2:LE:32:default" \
+          -cspec "csky_v2" \
           -loader BinaryLoader \
           -loader-baseAddr 0x0 \
           -scriptPath $(pwd)/ghidra_scripts \
