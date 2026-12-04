@@ -12,14 +12,16 @@ jobs:
     - name: Checkout Repository
       uses: actions/checkout@v4
 
-    - name: Install Dependencies (Java 17)
+    - name: Setup Java 25 (required by Ghidra 12.2)
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '25'
+
+    - name: Install System Dependencies
       run: |
         sudo apt-get update
-        # Ghidra 11.x 需要 Java 17，不兼容 Java 21/25
-        sudo apt-get install -y wget unzip openjdk-17-jre-headless python3 jq curl
-
-        echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> $GITHUB_ENV
-        echo "PATH=$JAVA_HOME/bin:$PATH" >> $GITHUB_ENV
+        sudo apt-get install -y wget unzip python3 jq curl
 
     - name: Find and Extract Firmware
       run: |
@@ -73,22 +75,35 @@ jobs:
         python3 extract_kernel.py
         ls -lh ecos_kernel.bin
 
-    - name: Download and Setup Ghidra with C-SKY Extension
+    - name: Download and Setup Ghidra 12.2 + C-SKY Extension v0.2.0
       run: |
-        # 1. 下载并解压 Ghidra 11.0.3
-        wget -q https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.0.3_build/ghidra_11.0.3_PUBLIC_20240410.zip
-        unzip -q ghidra_11.0.3_PUBLIC_20240410.zip
+        # 1. 通过 GitHub API 解析 Ghidra 12.2 实际资产 URL，避免硬编码日期猜测
+        echo "[*] Resolving Ghidra 12.2 download URL..."
+        GHIDRA_URL=$(curl -sL \
+          "https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/tags/Ghidra_12.2_build" \
+          | jq -r '.assets[] | select(.name | test("^ghidra_12\\.2_PUBLIC_.*\\.zip$")) | .browser_download_url' \
+          | head -n 1)
 
-        GHIDRA_DIR="$(pwd)/ghidra_11.0.3_PUBLIC"
+        if [ -z "$GHIDRA_URL" ] || [ "$GHIDRA_URL" = "null" ]; then
+          echo "[-] Failed to resolve Ghidra 12.2 download URL."
+          curl -sL "https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/tags/Ghidra_12.2_build" | jq '.message // .'
+          exit 1
+        fi
+
+        echo "[+] Ghidra URL: $GHIDRA_URL"
+        wget --tries=3 --waitretry=5 "$GHIDRA_URL" -O ghidra.zip
+        unzip -q ghidra.zip
+
+        GHIDRA_DIR="$(pwd)/$(ls -d ghidra_12.2_PUBLIC* | head -1)"
         EXT_DIR="$GHIDRA_DIR/Ghidra/Extensions"
         echo "GHIDRA_PATH=$GHIDRA_DIR" >> $GITHUB_ENV
+        echo "[+] Ghidra extracted to: $GHIDRA_DIR"
 
-        # 2. 下载 C-SKY 扩展（URL 需替换为当前可用的版本）
-        echo "[*] Downloading C-SKY extension..."
-        # ⚠️ 前往 https://github.com/leommxj/ghidra_csky/releases
-        #    找到与 Ghidra 11.0.3 兼容的最新 .zip 资产，替换下面两处占位内容：
-        wget --tries=3 --waitretry=5 -O csky_ext.zip \
-          "https://github.com/leommxj/ghidra_csky/releases/download/VERSION_PLACEHOLDER/FILENAME_PLACEHOLDER.zip"
+        # 2. 下载 C-SKY 扩展 v0.2.0（适配 Ghidra 12.2 + JDK 25）
+        echo "[*] Downloading C-SKY extension v0.2.0..."
+        wget --tries=3 --waitretry=5 \
+          "https://github.com/leommxj/ghidra_csky/releases/download/v0.2.0/ghidra_12.2_PUBLIC_20261203_CSKY.zip" \
+          -O csky_ext.zip
 
         # 3. 解压扩展 ZIP 到 Ghidra 扩展目录
         mkdir -p "$EXT_DIR"
@@ -98,25 +113,25 @@ jobs:
         echo "[*] Installed extensions:"
         ls -la "$EXT_DIR"
 
-    - name: Create Ghidra Python Script
+    - name: Create Ghidra Python Script (PyGhidra)
       run: |
         mkdir -p ghidra_scripts
         cat > ghidra_scripts/ExportDisassembly.py << 'PYEOF'
         # @category GX6605S
-        # @runtime Jython
-        import os
-        def run():
-            print("Starting export...")
-            program = getCurrentProgram()
-            with open("kernel_strings.txt", "w") as f:
-                for data in program.getListing().getDefinedData(True):
-                    if data.getValue() is not None:
-                        f.write(str(data.getAddress()) + " : " + str(data.getValue()) + "\n")
-            with open("disassembly.txt", "w") as f:
-                for inst in program.getListing().getInstructions(True):
-                    f.write(str(inst.getAddress()) + " : " + str(inst) + "\n")
-            print("Export complete!")
-        run()
+        # @runtime PyGhidra
+
+        program = currentProgram
+
+        with open("kernel_strings.txt", "w") as f:
+            for data in program.getListing().getDefinedData(True):
+                if data.getValue() is not None:
+                    f.write(str(data.getAddress()) + " : " + str(data.getValue()) + "\n")
+
+        with open("disassembly.txt", "w") as f:
+            for inst in program.getListing().getInstructions(True):
+                f.write(str(inst.getAddress()) + " : " + str(inst) + "\n")
+
+        print("Export complete!")
         PYEOF
 
     - name: Analyze Kernel with Ghidra Headless
