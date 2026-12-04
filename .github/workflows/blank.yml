@@ -49,28 +49,34 @@ jobs:
 
         print(f"[+] Found 'ecos.bin.lzma' string at offset {hex(idx)}")
 
-        header_offset = idx - 12
-        next_header = struct.unpack(">I", data[header_offset:header_offset+4])[0]
+        # The file data starts at the next 16-byte boundary
         data_start = (idx + len(target) + 1 + 15) & ~15
-        
-        print(f"[+] Next header offset: {hex(next_header)}")
-        print(f"[+] Extracting file: Data starts at {hex(data_start)}")
+        print(f"[+] File data should start at offset {hex(data_start)}")
 
-        # The file goes to the end of the RomFS because next_header is 0
+        # Look for the LZMA signature (5D 00 00) near the start
+        # Sometimes there is a small proprietary header before the LZMA data
+        lzma_sig = b'\x5d\x00\x00'
+        sig_idx = data.find(lzma_sig, data_start, data_start + 64)
+        
+        if sig_idx != -1:
+            print(f"[+] Found LZMA signature at offset {hex(sig_idx)}")
+            data_start = sig_idx
+        else:
+            print("[!] LZMA signature not found near data_start, extracting from data_start anyway...")
+
         compressed_data = data[data_start:]
 
-        # Trim trailing RomFS padding (0x00 or 0xFF) - this is what was breaking xz!
-        original_len = len(compressed_data)
-        while len(compressed_data) > 0 and compressed_data[-1] in (0x00, 0xFF):
-            compressed_data = compressed_data[:-1]
-
-        print(f"[+] Trimmed {original_len - len(compressed_data)} bytes of trailing padding.")
-        print(f"[+] Actual LZMA size: {len(compressed_data)} bytes")
-
+        print("[+] Decompressing LZMA stream...")
         try:
-            decompressed_data = lzma.decompress(compressed_data, format=lzma.FORMAT_ALONE)
+            # Use LZMADecompressor which stops at the end-of-stream marker
+            # and ignores trailing RomFS padding automatically
+            decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
+            decompressed_data = decompressor.decompress(compressed_data)
+            
             with open("ecos_kernel.bin", "wb") as out:
                 out.write(decompressed_data)
+                
+            print(f"[+] Decompression finished. Ignored {len(decompressor.unused_data)} bytes of trailing padding.")
             print(f"[+] Successfully decompressed kernel to ecos_kernel.bin ({len(decompressed_data)} bytes)")
         except Exception as e:
             print(f"[-] Decompression failed: {e}")
