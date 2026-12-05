@@ -32,7 +32,30 @@ jobs:
         fi
         echo "[+] Found firmware: $FIRMWARE"
         cp "$FIRMWARE" firmware.bin
-        dd if=firmware.bin of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
+        # GX6605S partition table:
+        # KERNEL starts at 0x00030000 and occupies 2496 KB (0x270000 bytes).
+        KERNEL_OFFSET=$((0x30000))
+        KERNEL_SIZE=$((2496 * 1024))
+        echo "[+] Extracting KERNEL: offset=$KERNEL_OFFSET (0x30000), size=$KERNEL_SIZE bytes"
+        dd if=firmware.bin of=KERNEL_partition.bin bs=1 skip="$KERNEL_OFFSET" count="$KERNEL_SIZE" status=none
+
+        ACTUAL_SIZE=$(wc -c < KERNEL_partition.bin)
+        echo "[+] Extracted partition size: $ACTUAL_SIZE bytes"
+        if [ "$ACTUAL_SIZE" -ne "$KERNEL_SIZE" ]; then
+          echo "[-] KERNEL partition is shorter than expected; check firmware image."
+          exit 1
+        fi
+
+        # The partition table reports CRC32 6E29B105. Report the calculated
+        # standard CRC32 for comparison; do not stop if the vendor uses a
+        # different CRC convention or covers only the used portion.
+        python3 - <<'PYCRC'
+        import zlib
+        with open("KERNEL_partition.bin", "rb") as f:
+            crc = zlib.crc32(f.read()) & 0xffffffff
+        print(f"[+] KERNEL partition CRC32 (standard zlib): {crc:08X}")
+        print("[+] Partition-table CRC32 reference: 6E29B105")
+        PYCRC
 
         cat > extract_kernel.py << 'PYEOF'
         import struct, sys, lzma
