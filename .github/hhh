@@ -1,70 +1,40 @@
-[brahim@archlinux sr]$ ls -lh sr75.bin
--rw-r--r-- 1 brahim brahim 4.0M Dec  3 16:19 sr75.bin
-[brahim@archlinux sr]$ sha256sum sr75.bin
-6c3e62cfa64cbb21bdad3e281f630068714dd1b6944698ca4385cb259f52df08  sr75.bin
-[brahim@archlinux sr]$ file sr75.bin
-sr75.bin: data
-[brahim@archlinux sr]$ xxd -l 256 sr75.bin
-00000000: aa55 aa55 377f 367f d400 1000 d400 1000  .U.U7.6.........
-00000010: d400 1000 d400 1000 d400 1000 d400 1000  ................
-00000020: d400 1000 d400 1000 d400 1000 d400 1000  ................
-00000030: d400 1000 d400 1000 0000 0000 0000 0000  ................
-00000040: 0000 0000 f711 f011 2773 1318 1411 0434  ........'s.....4
-00000050: 1434 4434 1419 2411 0430 1430 2434 3430  .4D4..$..0.0$440
-00000060: 6434 2419 0012 0012 0012 0012 1f71 1f72  d4$..........q.r
-00000070: 0192 1f71 0192 1f74 4012 1f7f 207f b233  ...q...t@... ..3
-00000080: 1f00 426f a233 426f 0260 1f00 2a6f 1c72  ..Bo.3Bo.`..*o.r
-00000090: d23c 326f 0260 226f f261 126f 1a72 623e  .<2o.`"o.a.o.rb>
-000000a0: f361 321e 1a6f c233 426f 0260 426f e411  .a2..o.3Bo.`Bo..
-000000b0: 2434 3434 e419 2411 1430 0434 2434 3434  $444..$..0.4$444
-000000c0: 4434 5434 6434 7434 2431 2419 0f74 4012  D4T4d4t4$1$..t@.
-000000d0: 0f7f ff11 0f74 c400 fff7 fff7 fff7 0012  .....t..........
-000000e0: 4000 1000 0000 1000 5000 5000 ffff ffff  @.......P.P.....
-000000f0: 5400 5000 803f 1000 9c01 1000 8005 1000  T.P..?..........
-[brahim@archlinux sr]$ binwalk sr75.bin
+mkdir -p gx_analysis
+cd gx_analysis
 
-                            /home/brahim/sr/sr75.bin
---------------------------------------------------------------------------------
-DECIMAL                            HEXADECIMAL                        DESCRIPTION
---------------------------------------------------------------------------------
-148751                             0x2450F                            Copyright 
-                                                                      text: 
-                                                                      "Copyright 
-                                                                      (c) 1998 
-                                                                      Hewlett-Packard 
-                                                                      Company"
-196608                             0x30000                            RomFS 
-                                                                      filesystem, 
-                                                                      volume 
-                                                                      name: 
-                                                                      "rom 
-                                                                      6a66b58d", 
-                                                                      total 
-                                                                      size: 
-                                                                      2500688 
-                                                                      bytes
-2752512                            0x2A0000                           SquashFS 
-                                                                      file 
-                                                                      system, 
-                                                                      little 
-                                                                      endian, 
-                                                                      version: 
-                                                                      4.0, 
-                                                                      compression: 
-                                                                      xz, inode 
-                                                                      count: 
-                                                                      412, 
-                                                                      block 
-                                                                      size: 
-                                                                      32768, 
-                                                                      image 
-                                                                      size: 
-                                                                      714122 
-                                                                      bytes, 
-                                                                      created: 
-                                                                      2026-07-27 
-                                                                      02:46:49
---------------------------------------------------------------------------------
+# Extract RomFS
+dd if=../sr75.bin of=romfs.img \
+   bs=1 skip=196608 count=2500688 status=progress
 
-Analyzed 1 file for 85 file signatures (187 magic patterns) in 152.0 milliseconds
-[brahim@archlinux sr]$ 
+# Extract SquashFS
+dd if=../sr75.bin of=rootfs.squashfs \
+   bs=1 skip=2752512 count=714122 status=progress
+
+
+
+file romfs.img rootfs.squashfs
+
+binwalk romfs.img
+binwalk rootfs.squashfs
+
+unsquashfs -s rootfs.squashfs
+unsquashfs -d rootfs rootfs.squashfs
+
+
+cd ..
+
+echo "===== FIRST 64 KB ====="
+xxd -l 256 sr75.bin
+
+echo "===== BEFORE ROMFS ====="
+xxd -s 0x2ff00 -l 256 sr75.bin
+
+echo "===== BETWEEN FILESYSTEMS ====="
+xxd -s 0x291000 -l 256 sr75.bin
+
+echo "===== AFTER SQUASHFS ====="
+tail -c 512 sr75.bin | xxd
+
+
+xxd -l 256 gx_analysis/romfs.img
+
+
