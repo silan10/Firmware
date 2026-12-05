@@ -1,8 +1,8 @@
-name: GX6605S Firmware Extraction & Ghidra Analysis
+name: GX6605S Firmware Extraction & C-SKY Disassembly
 
 on:
   push:
-  workflow_dispatch:
+  workflow_dispatch: 
 
 jobs:
   analyze-firmware:
@@ -12,221 +12,94 @@ jobs:
     - name: Checkout Repository
       uses: actions/checkout@v4
 
-    - name: Setup Java 25 (required by Ghidra 12.2)
-      uses: actions/setup-java@v4
-      with:
-        distribution: temurin
-        java-version: '25'
-
-    - name: Install System Dependencies
+    - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y wget unzip python3 jq curl binutils
+        sudo apt-get install -y wget tar python3 xz-utils binutils
 
     - name: Find and Extract Firmware
       run: |
+        # Find the largest file in the repo (this is the firmware)
         FIRMWARE=$(find . -type f -not -path "./.git/*" -not -name "*.yml" -printf "%s %p\n" | sort -nr | head -n 1 | awk '{print $2}')
+        
         if [ -z "$FIRMWARE" ]; then
           echo "[-] No firmware file found!"
           exit 1
         fi
+        
         echo "[+] Found firmware: $FIRMWARE"
         cp "$FIRMWARE" firmware.bin
-        # GX6605S partition table:
-        # KERNEL starts at 0x00030000 and occupies 2496 KB (0x270000 bytes).
-        KERNEL_OFFSET=$((0x30000))
-        KERNEL_SIZE=$((2496 * 1024))
-        echo "[+] Extracting KERNEL: offset=$KERNEL_OFFSET (0x30000), size=$KERNEL_SIZE bytes"
-        dd if=firmware.bin of=KERNEL_partition.bin bs=1 skip="$KERNEL_OFFSET" count="$KERNEL_SIZE" status=none
-
-        ACTUAL_SIZE=$(wc -c < KERNEL_partition.bin)
-        echo "[+] Extracted partition size: $ACTUAL_SIZE bytes"
-        if [ "$ACTUAL_SIZE" -ne "$KERNEL_SIZE" ]; then
-          echo "[-] KERNEL partition is shorter than expected; check firmware image."
-          exit 1
-        fi
-
-        # The partition table reports CRC32 6E29B105. Report the calculated
-        # standard CRC32 for comparison; do not stop if the vendor uses a
-        # different CRC convention or covers only the used portion.
-        python3 - <<'PYCRC'
-        import zlib
-        with open("KERNEL_partition.bin", "rb") as f:
-            crc = zlib.crc32(f.read()) & 0xffffffff
-        print(f"[+] KERNEL partition CRC32 (standard zlib): {crc:08X}")
-        print("[+] Partition-table CRC32 reference: 6E29B105")
-        PYCRC
-
+        
+        echo "[*] Carving KERNEL partition (RomFS)..."
+        dd if=firmware.bin of=KERNEL_partition.bin bs=1 skip=196608 count=2500688
+        
+        echo "[*] Extracting and decompressing ecos.bin.lzma using Python..."
         cat > extract_kernel.py << 'PYEOF'
         import struct, sys, lzma
+
         with open("KERNEL_partition.bin", "rb") as f:
             data = f.read()
+
         target = b"ecos.bin.lzma"
         idx = data.find(target)
+
         if idx == -1:
             print("[-] 'ecos.bin.lzma' string not found in ROMFS.")
             sys.exit(1)
+
+        print(f"[+] Found 'ecos.bin.lzma' string at offset {hex(idx)}")
+
         data_start = (idx + len(target) + 1 + 15) & ~15
         lzma_sig = b'\x5d\x00\x00'
         sig_idx = data.find(lzma_sig, data_start, data_start + 64)
+        
         if sig_idx != -1:
             data_start = sig_idx
+
         compressed_data = data[data_start:]
+
+        print("[+] Decompressing LZMA stream...")
         try:
             decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
             decompressed_data = decompressor.decompress(compressed_data)
+            
             with open("ecos_kernel.bin", "wb") as out:
                 out.write(decompressed_data)
         except Exception as e:
             print(f"[-] Decompression failed: {e}")
             sys.exit(1)
         PYEOF
+        
         python3 extract_kernel.py
         ls -lh ecos_kernel.bin
 
-    - name: Extract Strings (no Docker required)
+    - name: Download C-SKY Toolchain and Disassemble
       run: |
-        echo "[*] Extracting strings (min length 6)..."
-        strings -a -n 6 ecos_kernel.bin > kernel_strings.txt
-        echo "[+] kernel_strings.txt: $(wc -l < kernel_strings.txt) lines"
-
-    - name: Disassemble with C-SKY objdump (Optional)
-      continue-on-error: true
-      run: |
-        echo "[*] Attempting C-SKY objdump via Docker..."
-        IMAGE="ghcr.io/cross-rs/csky-unknown-linux-gnuabiv2:0.2.5"
-        if ! docker pull "$IMAGE" >/dev/null 2>&1; then
-          echo "[!] Tag 0.2.5 unavailable, trying 'edge'..."
-          IMAGE="ghcr.io/cross-rs/csky-unknown-linux-gnuabiv2:edge"
-        fi
-        if docker pull "$IMAGE" >/dev/null 2>&1; then
-          docker run --rm -v "$PWD:/work" -w /work "$IMAGE" \
-            csky-unknown-linux-gnuabiv2-objdump -D -b binary -m csky ecos_kernel.bin \
-            > kernel_full_disasm.txt
-          echo "[+] kernel_full_disasm.txt: $(wc -l < kernel_full_disasm.txt) lines"
-        else
-          echo "[!] Docker pull failed (denied). Continuing without objdump."
-          echo "objdump unavailable - Docker registry denied pull" > kernel_full_disasm.txt
-        fi
-
-    - name: Download and Setup Ghidra 12.2 + C-SKY Extension v0.2.0
-      run: |
-        echo "[*] Resolving Ghidra 12.2 download URL..."
-        GHIDRA_URL=$(curl -sL \
-          "https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/tags/Ghidra_12.2_build" \
-          | jq -r '.assets[] | select(.name | test("^ghidra_12\\.2_PUBLIC_.*\\.zip$")) | .browser_download_url' \
-          | head -n 1)
-        if [ -z "$GHIDRA_URL" ] || [ "$GHIDRA_URL" = "null" ]; then
-          echo "[-] Failed to resolve Ghidra 12.2 download URL."
-          exit 1
-        fi
-        echo "[+] Ghidra URL: $GHIDRA_URL"
-        wget --tries=3 --waitretry=5 "$GHIDRA_URL" -O ghidra.zip
-        unzip -q ghidra.zip
-
-        GHIDRA_DIR="$(pwd)/$(ls -d ghidra_12.2_PUBLIC* | head -1)"
-        EXT_DIR="$GHIDRA_DIR/Ghidra/Extensions"
-        echo "GHIDRA_PATH=$GHIDRA_DIR" >> $GITHUB_ENV
-
-        echo "[*] Downloading C-SKY extension v0.2.0..."
-        wget --tries=3 --waitretry=5 \
-          "https://github.com/leommxj/ghidra_csky/releases/download/v0.2.0/ghidra_12.2_PUBLIC_20261203_CSKY.zip" \
-          -O csky_ext.zip
-        mkdir -p "$EXT_DIR"
-        unzip -q csky_ext.zip -d "$EXT_DIR"
-        echo "[*] Installed extensions:"
-        ls -la "$EXT_DIR"
-
-    - name: Create Ghidra PyGhidra Decompiler Script
-      run: |
-        mkdir -p ghidra_scripts
-        cat > ghidra_scripts/DecompileAll.py << 'PYEOF'
-        # @category GX6605S
-        # @runtime PyGhidra
-
-        from ghidra.app.decompiler import DecompInterface
-        from ghidra.util.task import ConsoleTaskMonitor
-
-        program = currentProgram
-
-        with open("ghidra_strings.txt", "w") as f:
-            for data in program.getListing().getDefinedData(True):
-                if data.getValue() is not None:
-                    f.write(str(data.getAddress()) + " : " + str(data.getValue()) + "\n")
-
-        fm = program.getFunctionManager()
-        with open("ghidra_functions.txt", "w") as f:
-            for func in fm.getFunctions(True):
-                f.write("%s @ %s\n" % (func.getName(), func.getEntryPoint()))
-
-        decompiler = DecompInterface()
-        decompiler.openProgram(program)
-        monitor = ConsoleTaskMonitor()
-
-        total = 0
-        ok = 0
-        with open("ghidra_decompiled.c", "w") as out:
-            out.write("// Ghidra decompilation of ecos_kernel.bin\n")
-            out.write("// Language: " + str(program.getLanguage().getLanguageID()) + "\n\n")
-            for func in fm.getFunctions(True):
-                total += 1
-                try:
-                    result = decompiler.decompileFunction(func, 60, monitor)
-                    if result and result.getDecompiledFunction():
-                        out.write("// ===== %s @ %s =====\n" % (func.getName(), func.getEntryPoint()))
-                        out.write(result.getDecompiledFunction().getC())
-                        out.write("\n\n")
-                        ok += 1
-                    else:
-                        out.write("// FAILED to decompile %s @ %s\n\n" % (func.getName(), func.getEntryPoint()))
-                except Exception as e:
-                    out.write("// ERROR %s @ %s : %s\n\n" % (func.getName(), func.getEntryPoint(), e))
-            out.write("// Summary: %d functions, %d decompiled\n" % (total, ok))
-
-        decompiler.dispose()
-        print("Decompiled %d/%d functions" % (ok, total))
-        PYEOF
-
-    - name: Analyze Kernel with Ghidra Headless (Decompiler)
-      continue-on-error: true
-      env:
-        PYGHIDRA_ENABLE: "true"
-      run: |
-        mkdir ghidra_proj
-        java -version
-        echo "[*] PYGHIDRA_ENABLE=$PYGHIDRA_ENABLE"
-        python3 --version
-        $GHIDRA_PATH/support/analyzeHeadless $(pwd)/ghidra_proj GX6605S_Project \
-          -import $(pwd)/ecos_kernel.bin \
-          -processor "CSKY_V2:LE:32:default" \
-          -cspec "default" \
-          -loader BinaryLoader \
-          -loader-baseAddr 0x0 \
-          -scriptPath $(pwd)/ghidra_scripts \
-          -postScript DecompileAll.py \
-          -deleteProject
-
-    - name: Show Output Summary
-      if: always()
-      run: |
-        echo "=== Output Files ==="
-        ls -lh *.txt *.c *.bin 2>/dev/null || true
-        echo
-        echo "=== Decompiled Function Count ==="
-        grep -c "^// =====" ghidra_decompiled.c 2>/dev/null || echo "ghidra_decompiled.c not created"
-        echo
-        echo "=== Summary Line ==="
-        tail -1 ghidra_decompiled.c 2>/dev/null || true
+        echo "[*] Downloading official C-SKY Toolchain..."
+        # Download the pre-compiled toolchain for x86_64 Linux
+        wget -q https://occ-oss-prod.oss-cn-hangzhou.aliyuncs.com/resource/1356021/1619529111421/csky-elfabiv2-tools-x86_64-minilibc-20210423.tar.gz
+        
+        echo "[*] Extracting toolchain..."
+        tar -xzf csky-elfabiv2-tools-x86_64-minilibc-20210423.tar.gz
+        
+        echo "[*] Adding toolchain to PATH..."
+        export PATH=$(pwd)/bin:$PATH
+        
+        echo "[*] Running strings to extract text..."
+        strings -n 6 ecos_kernel.bin > kernel_strings.txt
+        
+        echo "[*] Running C-SKY objdump (this might take a minute)..."
+        # -D disassemble all, -b binary treat as raw binary, -m csky architecture
+        csky-elfabiv2-objdump -D -b binary -m csky ecos_kernel.bin > my_disassembly.txt
+        
+        echo "[+] Disassembly complete. File size:"
+        ls -lh my_disassembly.txt
 
     - name: Upload Analysis Results
-      if: always()
       uses: actions/upload-artifact@v4
       with:
         name: Firmware-Analysis-Results
         path: |
           ecos_kernel.bin
           kernel_strings.txt
-          kernel_full_disasm.txt
-          ghidra_decompiled.c
-          ghidra_functions.txt
-          ghidra_strings.txt
+          my_disassembly.txt
